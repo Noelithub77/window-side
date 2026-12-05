@@ -16,14 +16,3 @@ if [ "$2" = prepare ]; then
     exit $?
 fi
 rm -f "$state/busy"
-for tool in ntfsfix ntfsinfo ntfsls; do command -v "$tool" >/dev/null 2>&1 || exit 0; done
-findmnt -rn -S "$part" >/dev/null && exit 0
-listing=$(ntfsls -f "$part" 2>/dev/null) || exit 0
-printf '%s\n' "$listing" | grep -qix hiberfil.sys && exit 0
-ntfsinfo -f -m "$part" 2>/dev/null | grep -q 'Volume Flags:.*DIRTY' || exit 0
-if timeout 30 ntfsfix -d "$part"; then
-    logger -t window-side "Cleared the Windows dirty flag on $part"
-else
-    logger -t window-side "Windows dirty flag cleanup failed on $part; repair required"
-fi
-exit 0

@@ -14,12 +14,11 @@ leaves the real disk needing chkdsk. It never starts Windows at boot.
 
 For a separate Windows drive, setup also installs a libvirt hook
 (`/etc/libvirt/hooks/qemu.d/window-side-dirty`) and restarts libvirt once so it
-is read. After the VM stops, the hook clears the dirty flag Windows leaves on
-its volume, so Linux can mount it without `force`. It uses `ntfsfix -d` from
-`ntfs-3g`: this performs limited NTFS repairs and clears the flag; it is not a
-full chkdsk check. It skips a
-volume Linux has mounted, a hibernated Windows (`hiberfil.sys`) and anything it
-cannot read. Never run `ntfsfix` by hand while the VM is running.
+is read. It refuses to start the VM while Linux has the drive mounted. It
+never clears the dirty flag Windows leaves on its volume: that flag is how
+Windows schedules its own chkdsk, and clearing it once hid real NTFS damage
+until Windows stopped booting. Never run `ntfsfix` by hand while the VM is
+running.
 
 For automatic repair when clicking the Windows drive in Dolphin, including after
 native Windows boots, run `./ops build`, then `./ops disk:integration --preview`

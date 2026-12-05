@@ -113,8 +113,7 @@ pub fn udev_file(serial: &str, group: &str) -> SystemFile {
     ), 0o644)
 }
 
-/// Serialize VM startup with Linux mounts, then perform limited NTFS cleanup after release.
-/// This is not a full Windows filesystem check.
+/// Serialize VM startup with Linux mounts. It never clears the dirty flag, so Windows can run its own check.
 /// `domain` and `windows_uuid` are validated names, so they are safe inside single quotes.
 pub fn dirty_hook_file(domain: &str, windows_uuid: &str) -> SystemFile {
     file(LIBVIRT_HOOK, include_str!("../../assets/host/ntfs-hook.sh")

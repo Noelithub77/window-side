@@ -10,7 +10,7 @@ use crate::detect::disks::WindowsInstall;
 use crate::detect::gpus::{Blocker, Gpu as DetectedGpu};
 use crate::detect::system::System;
 use crate::detect::{disks, gpus, system};
-use crate::process::{has_command, output, text};
+use crate::process::{output, text};
 use crate::vm::{lifecycle, virsh};
 use anyhow::{Context, Result, bail};
 use root::{FOOTER_SECTORS, HEADER_SECTORS, RootPlan, VirtualDisk};
@@ -220,9 +220,6 @@ pub fn plan(inventory: &Inventory, choices: &Choices, existing: Option<&Config>)
                 bail!("The VM name or the Windows volume ID has characters setup cannot use");
             }
             files.push(files::dirty_hook_file(&config.vm.name, &install.filesystem_uuid));
-            if !["ntfsfix", "ntfsinfo", "ntfsls"].iter().all(|tool| has_command(tool)) {
-                notes.push("Install ntfs-3g so Linux can mount Windows again after it stops.".into());
-            }
             None
         }
         DiskMode::Partition => {
