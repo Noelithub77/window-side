@@ -22,13 +22,14 @@ window-side is moving from Rust, Tauri and React to one Blood binary. The Rust a
 
 ## Open
 
-- Welcome, setup and first boot screens, and what "Change" in settings opens.
 - Capturing the picture: libvirt for the normal display, the vendored Looking Glass viewer for the other. Neither is tried yet.
-- The window: tray, single instance, and the saved picture. Closing the window during a launch still finishes the launch.
-- Behind it: detection, setup, first boot, restart into the other boot entry, adding the Omarchy panel, SSH, copy, exec, updates, drivers, skills, agents, and most CLI commands.
+- Installer, packages, `./ops`, CI and docs still build the Rust app. They switch next; Rust, Tauri and React go last.
+- Never tried against the real Windows: `secret-tool` sign-in, opening Looking Glass, and setup from the live window.
 
 ## Ported
 
+- Every `ws` command, detection, setup planning, the root side, first boot, the tray and the single instance.
+- All screens: main, full pause, settings, welcome, setup and first boot. Setup applies exactly the plan that was reviewed.
 - Config reading, `virsh`, guest agent, metrics, GPU checks, start, stop, force stop, monitors, desktop windows, SPICE console, Looking Glass opening.
 - CLI: `status`, `define`, `launch`, `console`, `stop`, `force-stop`.
 - Settings: sign-in password, resolution, Looking Glass setup, appearance. A launch signs in to Windows afterwards.

@@ -1,0 +1,490 @@
+/// Guided setup: the Windows install, the graphics card, memory and processors, then a review of every change.
+namespace ws.gui
+
+const STEPS: [(str, str, Icon); 4] = [("Windows", "Choose Windows", .HardDrive), ("Graphics", "Graphics", .Gpu), ("Resources", "Resources", .Cpu), ("Review", "Review", .ClipboardCheck)]
+const REVIEW: u64 = 3
+const RAIL: f32 = 240.0
+
+/// Where setup stands. It outlives the page, so closing the window loses nothing.
+pub struct Wizard {
+    /// Past the welcome screen, or changing an existing setup.
+    open: bool = false
+    step: u64 = 0
+    offer: Option<ws.Offer> = .None
+    choices: Option<ws.Choices> = .None
+    draft: Option<ws.Draft> = .None
+    /// Looking at the hardware, and whether that was asked for since setup opened.
+    looking: bool = false
+    looked: bool = false
+    applying: bool = false
+    /// Setup just finished; the check stays up for this many seconds.
+    cheer: u64 = 0
+    /// The list of system changes is unfolded.
+    changes: bool = false
+    /// The cell or chip under the pointer.
+    over: Option<u64> = .None
+}
+
+fn Wizard.can_go_on(w: Wizard) -> bool {
+    if w.looking || w.choices is .None { return false }
+    w.step < REVIEW || w.draft is .Some(_)
+}
+
+/// Every edit makes the reviewed plan stale.
+fn Wizard.edit(mut w: Wizard, change: |mut ws.Choices| -> ()) {
+    let .Some(c) = w.choices.clone() else { return }
+    change(mut c)
+    w.choices = .Some(c)
+    w.draft = .None
+}
+
+/// Takes a fresh look at the hardware, keeping choices that still exist.
+fn Wizard.accept_offer(mut w: Wizard, offer: ws.Offer) {
+    let keep = false
+    if w.choices is .Some(c) {
+        for i in offer.found.windows { if i.partition == c.windows { keep = true } }
+        if c.gpu is .Some(address) && !offer.found.usable(address) { keep = false }
+    }
+    if !keep { w.choices = offer.choices.clone() }
+    w.offer = .Some(offer.clone())
+    w.looking = false
+}
+
+test "a fresh look keeps the choices only while their hardware is there" {
+    let w = Wizard {}
+    w.accept_offer(ws.fixture_offer())
+    w.edit() { mut c => c.memory_mib = 4096 }
+    w.accept_offer(ws.fixture_offer())
+    assert (match w.choices { .Some(c) => c.memory_mib, .None => 0 }) == 4096
+    let less = ws.fixture_offer()
+    let _ = less.found.windows.remove(0)?
+    less.choices = .None
+    w.accept_offer(less)
+    assert w.choices is .None && !w.can_go_on()
+}
+
+test "any edit throws away the reviewed plan" {
+    let w = Wizard { step: REVIEW }
+    w.accept_offer(ws.fixture_offer())
+    if w.choices is .Some(c) { w.draft = .Some(ws.fixture_draft(c)) }
+    assert w.can_go_on()
+    w.edit() { mut c => c.vcpus = 4 }
+    assert !w.can_go_on()
+}
+
+fn step_color(i: u64, look: ws.Look) -> u32 { [look.sky, look.rose, look.mint, look.lavender][i] }
+
+fn draw_setup(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.desk.look()
+    let z = s.wizard
+    let free = s.busy is .None && !z.looking && z.cheer == 0
+    let alt = ui.Mods { opt: true }
+    if free && z.can_go_on() && z.step < REVIEW { v.key(.Right, alt, .Next) }
+    if free && z.step > 0 { v.key(.Left, alt, .GoStep(z.step - 1)) }
+    if free && s.status.configured { v.key(.Escape, ui.Mods {}, .LeaveSetup) }
+    aurora(mut v, look, w, h)
+    // The check draws itself when setup ends, so its number starts from here.
+    let shown = ui.clamp01(v.spring("cheer", if z.cheer > 0 { 1.0 } else { 0.0 }, motion.DRIFT))
+    if z.cheer > 0 { cheer(shown, look, mut v); return }
+    v.col("setup", ui.Box.fill()) { mut v =>
+        draw_name(look, mut v)
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("aside", ui.Box { w: .Fixed(RAIL), h: .Fill, gap: 10.0, pad: ui.Insets { left: 32.0, top: 24.0, right: 16.0, bottom: 32.0 } }) { mut v =>
+                rail(z.step, free, look, mut v)
+                v.spacer("gap", .Fill, .Fill)
+                if z.offer is .Some(offer) {
+                    host_fact(mut v, "threads", .Cpu, "${offer.found.system.cpus.len()}")
+                    host_fact(mut v, "memory", .MemoryStick, ws.gib(offer.found.system.memory_mib))
+                }
+            }
+            v.col("section", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let room = w - RAIL
+                let page = std.num.min<f32>(room, 768.0) - 64.0
+                v.scroll("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: (room - page) / 2.0, top: 24.0, right: (room - page) / 2.0, bottom: 40.0 } }) { mut v =>
+                    let enter = v.style(ui.Style { fade_enter: true, enter_dy: 10.0 })
+                    let (key, title, which) = STEPS[z.step]
+                    v.col(key, ui.Box { style: enter, w: .Fixed(page), h: .Hug, gap: 24.0 }) { mut v =>
+                        v.row("head", ui.Box { w: .Fill, h: .Fixed(56.0), gap: 16.0, align: .Center }) { mut v =>
+                            big_tile(mut v, "tile", which, step_color(z.step, look))
+                            label(mut v, "title", title, 30.0, FACE_HEAD, white(0.97))
+                            v.describe_heading()
+                        }
+                        draw_step(z, page, look, free, mut v)
+                    }
+                }
+                footer(s, free, look, mut v)
+            }
+        }
+    }
+}
+
+fn host_fact(mut v: ui.View<Msg>, key: str, which: Icon, value: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(16.0), gap: 8.0, align: .Center }) { mut v =>
+        icon(mut v, "i", which, 14.0, quiet())
+        label(mut v, "t", value, 12.0, FACE_TEXT, quiet())
+    }
+}
+
+const ROW: f32 = 64.0
+
+/// The steps from top to bottom, joined by a line that fills up to the current one.
+fn rail(now: u64, free: bool, look: ws.Look, mut v: ui.View<Msg>) {
+    let n = STEPS.len
+    v.stack("rail", ui.Box { w: .Fill, h: .Fixed(ROW * n.to_f32()) }) { mut v =>
+        let filled = v.spring("filled", now.to_f32() * ROW, motion.SETTLE)
+        v.canvas_static("line", ui.Size { w: 40.0, h: ROW * n.to_f32() }) { mut c =>
+            c.line(ui.canvas.Pt.new(20.0, 20.0), ui.canvas.Pt.new(20.0, 20.0 + ROW * (n - 1).to_f32()), ui.canvas.StrokeStyle { width: 2.0, ink: white(0.025) })
+            if filled > 0.5 { c.line(ui.canvas.Pt.new(20.0, 20.0), ui.canvas.Pt.new(20.0, 20.0 + filled), ui.canvas.StrokeStyle { width: 2.0, ink: tone(look.mint, 0.8) }) }
+        }
+        v.decorative()
+        v.col("steps", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..n {
+                let (name, _, which) = STEPS[i]
+                let at = reach(i, now)
+                v.stack(name, ui.Box { w: .Fill, h: .Fixed(ROW) }) { mut v =>
+                    if at is .Done && free {
+                        let hit = hit_face(mut v, 20.0, 0.012)
+                        v.button_box("hit", "Back to $name", .Fill, .Fixed(40.0), hit, .GoStep(i))
+                    }
+                    v.row("face", ui.Box { w: .Fill, h: .Fixed(40.0), gap: 12.0, align: .Center }) { mut v =>
+                        bead(mut v, "bead", which, at, look.mint, look)
+                        label(mut v, "t", name, 14.0, if at is .Now { FACE_MEDIUM } else { FACE_TEXT }, if at is .Now { white(0.95) } else { quiet() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn footer(s: App, free: bool, look: ws.Look, mut v: ui.View<Msg>) {
+    let z = s.wizard
+    v.row("footer", ui.Box { w: .Fill, h: .Fixed(84.0), gap: 8.0, pad: ui.Insets.xy(32.0, 0.0), align: .Center }) { mut v =>
+        let back = free && z.step > 0
+        quiet_button(mut v, "back", "Back", .Some(.ArrowLeft), white(0.95), back, if back { .GoStep(z.step - 1) } else { .Nothing })
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        if s.problem is .Some(text) { label(mut v, "problem", text, 13.0, FACE_TEXT, tone(look.rose, 1.0)); v.describe_live_polite(); v.spacer("air", .Fixed(12.0), .Fixed(1.0)) }
+        if s.status.configured { quiet_button(mut v, "cancel", "Cancel", .None, white(0.95), free, if free { .LeaveSetup } else { .Nothing }) }
+        if z.step == 0 {
+            let face = ui.Style { radius: 18.0, border_w: 1.0, border: .Some(white(0.03)), opacity: if free { 1.0 } else { 0.45 } }
+            press(mut v, "again", "Scan again", ui.Box { w: .Fixed(36.0), h: .Fixed(36.0) }, face, 0.02, if free { .Look } else { .Nothing }) { mut v =>
+                if z.looking { ui.kit.spinner(mut v, "i", 15.0, white(0.9)) } else { icon(mut v, "i", .RefreshCw, 16.0, white(0.9)) }
+            }
+        }
+        let on = free && z.can_go_on()
+        if z.step == REVIEW { go_button(mut v, "apply", "Apply", .Some(.ShieldCheck), .None, s.busy is .Some(_), on, look, .Apply) }
+        else { go_button(mut v, "next", if z.step == REVIEW - 1 { "Review" } else { "Continue" }, .None, .Some(.ArrowRight), false, on, look, .Next) }
+    }
+}
+
+fn draw_step(z: Wizard, page: f32, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    if z.offer is .Some(offer) && !z.looking {
+        if z.step == 0 { windows_step(offer, z.choices, page, look, free, mut v); return }
+        if z.choices is .Some(c) {
+            if z.step == 1 { graphics_step(offer, c, page, look, free, mut v) }
+            else if z.step == 2 { memory_split(offer, c, page, look, mut v); thread_grid(offer, c, z.over, page, look, mut v) }
+            else if z.draft is .Some(d) { review_step(d, z.changes, page, look, mut v) }
+            else { waiting_cards(92.0, 2, mut v) }
+        }
+        return
+    }
+    waiting_cards(128.0, 2, mut v)
+}
+
+/// Where cards are about to appear.
+fn waiting_cards(h: f32, n: u64, mut v: ui.View<Msg>) {
+    let face = v.style(ui.Style { radius: 30.0, bg: .Some(tone(0x101018u32, 0.66)), border_w: 1.0, border: .Some(white(0.012)) })
+    v.col("waiting", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => for i in 0..n { v.stack_ix(i, ui.Box { style: face, w: .Fill, h: .Fixed(h) }) { mut _v => () } } }
+    v.decorative()
+}
+
+fn windows_step(offer: ws.Offer, chosen: Option<ws.Choices>, page: f32, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    let n = offer.found.windows.len()
+    if n == 0 {
+        v.col("none", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets.xy(0.0, 64.0), align: .Center }) { mut v =>
+            big_tile(mut v, "tile", .SearchX, look.peach)
+            label(mut v, "t", "No Windows install found", 15.0, FACE_TEXT, quiet())
+        }
+        return
+    }
+    v.col("installs", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        for i in 0..n {
+            let w = offer.found.windows[i]
+            let picked = match chosen { .Some(c) => c.windows == w.partition, .None => false }
+            choice(mut v, w.partition, ws.drive_name(w), picked, true, 136.0, look, if free { .Install(w.partition.clone()) } else { .Nothing }) { mut v =>
+                v.row("what", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 12.0, align: .Center }) { mut v =>
+                    tile(mut v, "tile", .HardDrive, if i == 0 { look.mint } else { look.sky }, 44.0)
+                    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                        label(mut v, "name", ws.drive_name(w), 16.0, FACE_MEDIUM, white(0.95))
+                        label(mut v, "at", w.partition, 12.0, FACE_MONO, quiet())
+                    }
+                    if w.mode is .Whole { pill(mut v, "whole", .None, "Whole drive") }
+                }
+                drive_bar(w, page - 68.0, look, mut v)
+            }
+        }
+    }
+}
+
+/// How much of the drive Windows takes.
+fn drive_bar(w: ws.WindowsInstall, wide: f32, look: ws.Look, mut v: ui.View<Msg>) {
+    let share = ui.clamp01(w.size.to_f32() / std.num.max<f32>(1.0, w.disk_size.to_f32()))
+    v.col("bar", ui.Box { w: .Fixed(wide), h: .Hug, gap: 8.0 }) { mut v =>
+        let track = v.style(ui.Style { radius: 5.0, bg: .Some(white(0.018)) })
+        v.row("track", ui.Box { style: track, w: .Fill, h: .Fixed(10.0) }) { mut v =>
+            let fill = v.style(ui.Style { radius: 5.0, gradient: .Some(ui.Gradient { from: tone(look.mint, 1.0), to: tone(look.sky, 1.0) }) })
+            v.rect("fill", ui.Box { style: fill, w: .Fixed(wide * share), h: .Fill })
+        }
+        v.row("sizes", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            label(mut v, "size", ws.bytes_text(w.size), 11.0, FACE_MONO, quiet())
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            label(mut v, "drive", ws.bytes_text(w.disk_size), 11.0, FACE_MONO, quiet())
+        }
+    }
+}
+
+/// Two cards to a row: Linux keeps everything, or Windows gets one of these.
+fn graphics_step(offer: ws.Offer, c: ws.Choices, page: f32, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    let n = offer.found.gpus.len() + 1
+    v.col("cards", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        for r in 0..(n + 1) / 2 {
+            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                for i in r * 2..r * 2 + 2 {
+                    if i >= n { v.spacer("rest", .Fill, .Fixed(1.0)); continue }
+                    if i == 0 {
+                        card_choice(mut v, "virtual", "Virtual display", "Linux keeps every GPU", .Monitor, look.lavender, c.gpu is .None, true, page, look, if free { .Card(.None) } else { .Nothing })
+                        continue
+                    }
+                    let g = offer.found.gpus[i - 1]
+                    let rgb = match g.vendor() { .Nvidia => look.mint, .Amd => look.rose, .Intel => look.sky, .Other => look.lavender }
+                    card_choice(mut v, g.address, g.name, offer.found.card_note(g), .Gpu, rgb, c.gpu == .Some(g.address.clone()), offer.found.usable(g.address), page, look, if free { .Card(.Some(g.address.clone())) } else { .Nothing })
+                }
+            }
+        }
+    }
+}
+
+fn card_choice(mut v: ui.View<Msg>, key: str, name: str, note: str, which: Icon, rgb: u32, picked: bool, on: bool, page: f32, look: ws.Look, move msg: Msg) {
+    choice(mut v, key, name, picked, on, 184.0, look, move msg) { mut v =>
+        big_tile(mut v, "tile", which, rgb)
+        v.spacer("air", .Fill, .Fill)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+            let st = v.style(ui.Style { font: ui.Font.sized(16.0, FACE_MEDIUM), color: .Some(white(0.95)) })
+            v.text_box("name", name, .Fixed((page - 12.0) / 2.0 - 70.0), .Hug, st)
+            v.row("note", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                if !on { icon(mut v, "lock", .Lock, 12.0, quiet()) }
+                label(mut v, "t", note, 12.0, FACE_TEXT, quiet())
+            }
+        }
+    }
+}
+
+/// A frosted card without a title.
+@inline
+fn plain_card(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    let face = v.style(ui.Style { radius: 30.0, pad: ui.Insets.all(24.0), bg: .Some(tone(0x101018u32, 0.66)), border_w: 1.0, border: .Some(white(0.022)) })
+    v.col(key, ui.Box { style: face, w: .Fill, h: .Hug, gap: 20.0 }) { mut v => body(mut v) }
+}
+
+fn big_number(mut v: ui.View<Msg>, which: Icon, rgb: u32, value: str, unit: str) {
+    tile(mut v, "tile", which, rgb, 44.0)
+    v.spacer("in", .Fixed(4.0), .Fixed(1.0))
+    v.row("number", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Baseline }) { mut v =>
+        label(mut v, "n", value, 36.0, FACE_HEAD, white(0.97))
+        label(mut v, "u", unit, 16.0, FACE_HEAD, quiet())
+    }
+}
+
+/// The whole memory as one bar: what Windows gets on the left, what Linux keeps on the right.
+fn memory_split(offer: ws.Offer, c: ws.Choices, page: f32, look: ws.Look, mut v: ui.View<Msg>) {
+    let total = (offer.found.system.memory_mib + 512) / 1024
+    let mine = (c.memory_mib + 512) / 1024
+    let most = offer.found.memory_limit_mib() / 1024
+    let wide = page - 48.0
+    plain_card(mut v, "memory") { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
+            big_number(mut v, .MemoryStick, look.lavender, "$mine", "GiB")
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            icon(mut v, "linux", .Terminal, 16.0, quiet())
+            label(mut v, "rest", "${total.saturating_sub(mine)} GiB", 14.0, FACE_TEXT, quiet())
+        }
+        v.stack("bar", ui.Box { w: .Fixed(wide), h: .Fixed(40.0) }) { mut v =>
+            let share = ui.clamp01(mine.to_f32() / std.num.max<f32>(1.0, total.to_f32()))
+            let left = ui.clamp01(v.spring("share", share, motion.SETTLE)) * (wide - 6.0)
+            v.row("parts", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+                let a = v.style(ui.Style { radius: 20.0, gradient: .Some(ui.Gradient { from: tone(look.mint, 0.85), to: tone(look.sky, 0.7) }), clip_children: true })
+                v.row("windows", ui.Box { style: a, w: .Fixed(left), h: .Fill, pad: ui.Insets.xy(12.0, 0.0), align: .Center }) { mut v => mark(mut v, "mark", 14.0, 0x0c1418u32) }
+                let b = v.style(ui.Style { radius: 20.0, bg: .Some(tone(look.lavender, 0.07)), clip_children: true })
+                v.row("linux", ui.Box { style: b, w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 0.0), align: .Center, justify: .End }) { mut v => icon(mut v, "i", .Terminal, 16.0, tone(look.lavender, 1.0)) }
+            }
+            v.decorative()
+            let hit = hit_face(mut v, 20.0, 0.012)
+            v.button_box("hit", "Memory for Windows", .Fill, .Fill, hit, .Nothing)
+            v.describe_range(mine.to_f32(), 2.0, most.to_f32(), true, true)
+            v.on_drag() { e => if e.kind is .Start | .Move { .Some(.Memory(fit((e.ratio_x() * total.to_f32() + 0.5).to_u64(), 2, most))) } else { .None } }
+            let less: Msg = .Memory(fit(mine.saturating_sub(1), 2, most))
+            let more: Msg = .Memory(fit(mine + 1, 2, most))
+            v.on_key(.Left, ui.Mods {}, less.clone()); v.on_key(.Down, ui.Mods {}, less)
+            v.on_key(.Right, ui.Mods {}, more.clone()); v.on_key(.Up, ui.Mods {}, more)
+        }
+    }
+}
+
+fn fit(n: u64, low: u64, high: u64) -> u64 { std.num.max<u64>(low, std.num.min<u64>(n, high)) }
+
+/// One cell for each thread of the computer; pressing one gives Windows that many.
+fn thread_grid(offer: ws.Offer, c: ws.Choices, over: Option<u64>, page: f32, look: ws.Look, mut v: ui.View<Msg>) {
+    let n = offer.found.system.cpus.len()
+    let most = offer.found.vcpu_limit()
+    let fast = offer.found.system.performance_cpus.len()
+    let shown = match over { .Some(i) => fit(i + 1, 2, most), .None => c.vcpus }
+    let across = std.num.max<u64>(1, std.num.min<u64>(n, 10))
+    let cell = (page - 48.0 - 8.0 * (across - 1).to_f32()) / across.to_f32()
+    plain_card(mut v, "threads") { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v => big_number(mut v, .Cpu, look.mint, "$shown", "/ $n") }
+        v.col("cells", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            for r in 0..(n + across - 1) / across {
+                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed(cell), gap: 8.0 }) { mut v =>
+                    for i in r * across..std.num.min<u64>(n, (r + 1) * across) {
+                        let given = i < shown
+                        let within = i < most
+                        let count = fit(i + 1, 2, most)
+                        let st = v.style(ui.Style {
+                            font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: if i < fast { cell * 0.32 } else { cell / 2.0 }, opacity: if within { 1.0 } else { 0.3 }
+                            bg: .Some(if given { tone(look.mint, 1.0) } else { white(0.02) }), hover_bg: .Some(if given { tone(look.mint, 1.0) } else { white(0.045) }), pressed_bg: .Some(tone(look.mint, 0.8)), focus_for: v.scope_id().child("thread-$i")
+                        })
+                        v.button_box("thread-$i", "$count threads", .Fixed(cell), .Fixed(cell), st, if within { .Threads(count) } else { .Nothing })
+                        v.describe(if i < c.vcpus { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                        if within { watch_over(mut v, over, i) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn review_step(d: ws.Draft, unfolded: bool, page: f32, look: ws.Look, mut v: ui.View<Msg>) {
+    let faces: [(Icon, u32); 4] = [(.HardDrive, look.sky), (.Gpu, look.rose), (.MemoryStick, look.lavender), (.Cpu, look.mint)]
+    v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+        for r in 0..2u64 {
+            v.row_ix(r, ui.Box { w: .Fill, h: .Fixed(92.0), gap: 12.0 }) { mut v =>
+                for i in r * 2..r * 2 + 2 {
+                    let (name, value) = d.facts[i]
+                    let (which, rgb) = faces[i]
+                    let face = v.style(ui.Style { radius: 30.0, bg: .Some(tone(0x101018u32, 0.66)), border_w: 1.0, border: .Some(white(0.022)) })
+                    v.row(name, ui.Box { style: face, w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.xy(20.0, 0.0), align: .Center }) { mut v =>
+                        tile(mut v, "tile", which, rgb, 44.0)
+                        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            label(mut v, "name", name, 12.0, FACE_TEXT, quiet())
+                            let st = v.style(ui.Style { font: ui.Font.sized(15.0, FACE_MEDIUM), color: .Some(white(0.95)) })
+                            v.text_box("value", value, .Fixed((page - 12.0) / 2.0 - 104.0), .Hug, st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if d.plan.notes.len() > 0 {
+        v.col("notes", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+            for i in 0..d.plan.notes.len() {
+                v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    icon(mut v, "i", .Info, 16.0, tone(look.sky, 1.0))
+                    let st = v.style(ui.Style { font: ui.Font.sized(14.0, FACE_TEXT), color: .Some(quiet()) })
+                    v.text_box("t", d.plan.notes[i], .Fixed(page - 40.0), .Hug, st)
+                }
+            }
+        }
+    }
+    changes(d.plan, unfolded, page, mut v)
+}
+
+/// Every file, package and group setup will touch, folded away until asked for.
+fn changes(p: ws.Plan, unfolded: bool, page: f32, mut v: ui.View<Msg>) {
+    let face = v.style(ui.Style { radius: 28.0, bg: .Some(tone(0x101018u32, 0.66)), border_w: 1.0, border: .Some(white(0.022)) })
+    v.col("changes", ui.Box { style: face, w: .Fill, h: .Hug }) { mut v =>
+        v.stack("head", ui.Box { w: .Fill, h: .Fixed(54.0) }) { mut v =>
+            let hit = hit_face(mut v, 27.0, 0.012)
+            v.button_box("hit", "System changes", .Fill, .Fill, hit, .Unfold)
+            v.describe(if unfolded { ui.EXPANDED } else { 0u8 }, "")
+            v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.xy(20.0, 0.0), align: .Center }) { mut v =>
+                v.decorative()
+                icon(mut v, "i", .FileCode2, 16.0, quiet())
+                label(mut v, "t", "System changes", 14.0, FACE_MEDIUM, white(0.95))
+                pill(mut v, "n", .None, "${p.root.files.len() + 1}")
+                v.spacer("gap", .Fill, .Fixed(1.0))
+                let turn = v.spring("turn", if unfolded { 180.0 } else { 0.0 }, motion.SETTLE)
+                let st = v.style(ui.Style { rotation: turn })
+                v.canvas_static_styled("fold", ui.Size { w: 16.0, h: 16.0 }, st) { mut c => paint_icon(mut c, .ChevronDown, 16.0, ui.canvas.StrokeStyle { width: 1.1, ink: quiet(), caps: ui.CAP_ROUND }) }
+            }
+        }
+        if !unfolded { return }
+        v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 12.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 20.0 } }) { mut v =>
+            if p.root.packages.len() + p.root.groups.len() > 0 {
+                let wide = page - 40.0
+                name_pills("packages", .Package, p.root.packages, wide, mut v)
+                name_pills("groups", .Users, p.root.groups, wide, mut v)
+            }
+            for i in 0..p.root.files.len() { file_block(i, p.root.files[i].path, p.root.files[i].contents, page - 40.0, mut v) }
+            file_block(p.root.files.len(), "libvirt domain", p.domain_xml, page - 40.0, mut v)
+        }
+    }
+}
+
+/// Names as pills, starting a new row when one is full.
+fn name_pills(key: str, which: Icon, names: Vec<str>, wide: f32, mut v: ui.View<Msg>) {
+    if names.len() == 0 { return }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        let i: u64 = 0
+        let r: u64 = 0
+        while i < names.len() {
+            let from = i
+            let used: f32 = 0.0
+            while i < names.len() {
+                let w = v.measure_text(names[i], ui.Font.sized(12.0, FACE_MEDIUM)) + 48.0
+                if i > from && used + w > wide { break }
+                used += w
+                i += 1
+            }
+            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v => for k in from..i { pill(mut v, names[k], .Some(which), names[k]) } }
+            r += 1
+        }
+    }
+}
+
+/// One file with numbered lines. It is a single piece of text, so a long file stays cheap to draw.
+fn file_block(ix: u64, path: str, contents: str, wide: f32, mut v: ui.View<Msg>) {
+    let face = v.style(ui.Style { radius: 18.0, bg: .Some(tone(0x07070cu32, 0.6)), border_w: 1.0, border: .Some(white(0.022)) })
+    v.col_ix(ix, ui.Box { style: face, w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        label(mut v, "path", path, 12.0, FACE_MONO, white(0.92))
+        let st = v.style(ui.Style { font: ui.Font { line_height: 18.0, ..ui.Font.sized(12.0, FACE_MONO) }, color: .Some(white(0.62)) })
+        v.text_box("text", numbered(contents), .Fixed(wide - 28.0), .Hug, st)
+    }
+}
+
+fn numbered(contents: str) -> str {
+    let lines = std.text.lines(contents)
+    let out = ""
+    for i in 0..lines.len() {
+        let n = "${i + 1}"
+        for _ in n.len()..3 { out.push(" ") }
+        out.push("$n  ${lines[i]}${if i + 1 < lines.len() { "\n" } else { "" }}")
+    }
+    out
+}
+
+/// Setup is done: a check that draws itself, then first boot takes over.
+fn cheer(shown: f32, look: ws.Look, mut v: ui.View<Msg>) {
+    let veil = v.style(ui.Style { opacity: shown })
+    v.col("ready", ui.Box { style: veil, w: .Fill, h: .Fill, gap: 20.0, align: .Center, justify: .Center }) { mut v =>
+        v.canvas_static("check", ui.Size { w: 132.0, h: 132.0 }) { mut c =>
+            let ring = ui.canvas.StrokeStyle { width: 5.0, ink: tone(look.mint, 1.0), caps: ui.CAP_ROUND }
+            c.ring(ui.canvas.Pt.new(66.0, 66.0), 58.0, -1.5708, 4.7124, shown, ring)
+            let tick = ui.clamp01(shown * 2.0 - 1.0)
+            let (a, b, d) = (ui.canvas.Pt.new(42.0, 68.0), ui.canvas.Pt.new(59.0, 85.0), ui.canvas.Pt.new(91.0, 50.0))
+            if tick > 0.0 { c.line(a, b, ring.sliced(0.0, ui.clamp01(tick * 3.0))) }
+            if tick > 0.34 { c.line(b, d, ring.sliced(0.0, ui.clamp01((tick - 0.34) * 1.52))) }
+        }
+        v.decorative()
+        label(mut v, "t", "Ready", 24.0, FACE_HEAD, white(0.97))
+        v.describe_live_polite()
+    }
+}

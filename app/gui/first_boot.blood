@@ -1,0 +1,108 @@
+/// First boot: the few steps between a finished setup and an everyday Windows.
+namespace ws.gui
+
+/// What a stage says and what its button does.
+struct Leg { name: str, icon: Icon, rgb: u32, title: str, line: str, act: str, busy: str, act_icon: Icon, msg: Msg }
+
+fn leg(stage: ws.FirstBootStage, look: ws.Look) -> Leg {
+    match stage {
+        .GpuBoot => Leg { name: "Graphics", icon: .Gpu, rgb: look.rose, title: "Graphics profile", line: "Restart into the GPU profile to continue.", act: "Restart", busy: "Restarting", act_icon: .RotateCcw, msg: .Ask(.Some(.Gpu)) }
+        .Start => Leg { name: "Start", icon: .Power, rgb: look.mint, title: "Start Windows", line: "Windows opens with the driver disc attached.", act: "Start", busy: "Starting", act_icon: .Power, msg: .StartFirst }
+        .Drivers => Leg { name: "Drivers", icon: .Disc3, rgb: look.sky, title: "Install drivers", line: "Run the installer on the driver disc inside Windows.", act: "Open", busy: "Opening", act_icon: .AppWindow, msg: .Console }
+        .SignIn => Leg { name: "Sign in", icon: .UserRound, rgb: look.peach, title: "Sign in", line: "Sign in to Windows once.", act: "Open", busy: "Opening", act_icon: .AppWindow, msg: .Console }
+        .Ready | .Complete => Leg { name: "Finish", icon: .Sparkles, rgb: look.lavender, title: "Finish", line: "Windows restarts with fast drivers.", act: "Finish", busy: "Finishing", act_icon: .Sparkles, msg: .FinishFirst }
+    }
+}
+
+fn draw_first_boot(s: App, boot: ws.FirstBoot, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.desk.look()
+    let has_card = match s.status.vm { .Some(vm) => vm.gpu is .Some(_), .None => false }
+    let all: Vec<ws.FirstBootStage> = if has_card { [.GpuBoot, .Start, .Drivers, .SignIn, .Ready] } else { [.Start, .Drivers, .SignIn, .Ready] }
+    let now: u64 = 0
+    for i in 0..all.len() { if all[i] == boot.stage { now = i } }
+    let it = leg(boot.stage, look)
+    let working = s.busy is .Some(_)
+    aurora(mut v, look, w, h)
+    v.col("first-boot", ui.Box.fill()) { mut v =>
+        draw_name(look, mut v)
+        v.row("track", ui.Box { w: .Fill, h: .Fixed(96.0), pad: ui.Insets.xy(0.0, 24.0), justify: .Center }) { mut v => track(all, now, look, mut v) }
+        let enter = v.style(ui.Style { fade_enter: true, enter_dy: 10.0 })
+        v.col(it.name, ui.Box { style: enter, w: .Fill, h: .Fill, gap: 24.0, pad: ui.Insets { left: 32.0, top: 0.0, right: 32.0, bottom: 56.0 }, align: .Center, justify: .Center }) { mut v =>
+            orb(it, working || boot.stage is .Drivers, mut v)
+            v.col("words", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, "title", it.title, 30.0, FACE_HEAD, white(0.97))
+                v.describe_heading()
+                label(mut v, "line", it.line, 14.0, FACE_TEXT, quiet())
+            }
+            if boot.stage is .Drivers {
+                v.row("parts", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                    part(mut v, "Storage", .HardDrive, boot.storage_ready == .Some(true), look)
+                    part(mut v, "Network", .Wifi, boot.network_ready == .Some(true), look)
+                }
+            }
+            v.col("act", ui.Box { w: .Hug, h: .Fixed(72.0), gap: 12.0, align: .Center }) { mut v =>
+                if s.asking is .Some(profile) && boot.stage is .GpuBoot {
+                    v.row("sure", ui.Box { w: .Hug, h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
+                        quiet_button(mut v, "yes", "Restart computer", .Some(.RotateCcw), tone(look.rose, 1.0), !working, if working { .Nothing } else { .Owner(profile) })
+                        quiet_button(mut v, "no", "Cancel", .None, quiet(), true, .Ask(.None))
+                    }
+                } else { go_button(mut v, "go", it.act, .Some(it.act_icon), .None, working, !working && !s.waiting, look, it.msg.clone()) }
+                if s.problem is .Some(text) { label(mut v, "problem", text, 13.0, FACE_TEXT, tone(look.rose, 1.0)); v.describe_live_polite() }
+            }
+        }
+    }
+}
+
+const LEG: f32 = 132.0
+
+/// The stages from left to right, joined by a line that fills up to the current one.
+fn track(all: Vec<ws.FirstBootStage>, now: u64, look: ws.Look, mut v: ui.View<Msg>) {
+    let n = all.len()
+    let wide = LEG * n.to_f32()
+    v.stack("stages", ui.Box { w: .Fixed(wide), h: .Fixed(68.0) }) { mut v =>
+        let filled = v.spring("filled", now.to_f32() * LEG, motion.SETTLE)
+        v.canvas_static("line", ui.Size { w: wide, h: 40.0 }) { mut c =>
+            let from = ui.canvas.Pt.new(LEG / 2.0, 20.0)
+            c.line(from, ui.canvas.Pt.new(wide - LEG / 2.0, 20.0), ui.canvas.StrokeStyle { width: 2.0, ink: white(0.025) })
+            if filled > 0.5 { c.line(from, ui.canvas.Pt.new(LEG / 2.0 + filled, 20.0), ui.canvas.StrokeStyle { width: 2.0, ink: tone(look.mint, 0.8) }) }
+        }
+        v.decorative()
+        v.row("beads", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..n {
+                let it = leg(all[i], look)
+                let at = reach(i, now)
+                v.col(it.name, ui.Box { w: .Fixed(LEG), h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    bead(mut v, "bead", it.icon, at, it.rgb, look)
+                    label(mut v, "t", it.name, 12.0, if at is .Now { FACE_MEDIUM } else { FACE_TEXT }, if at is .Now { white(0.95) } else { quiet() })
+                }
+            }
+        }
+    }
+}
+
+/// The stage's icon inside a slowly turning ring of light.
+fn orb(it: Leg, working: bool, mut v: ui.View<Msg>) {
+    v.stack("orb", ui.Box { w: .Fixed(144.0), h: .Fixed(144.0) }) { mut v =>
+        v.decorative()
+        let soft = v.style(ui.Style { opacity: 0.16 })
+        v.canvas_static_styled("light", ui.Size { w: 144.0, h: 144.0 }, soft) { mut c => glow(mut c, 72.0, 72.0, 90.0, it.rgb) }
+        v.canvas("ring", ui.Size { w: 144.0, h: 144.0 }) { mut c, _t =>
+            let speed: f32 = if working { 3.9 } else { 1.05 }
+            c.arc(ui.canvas.Pt.new(72.0, 72.0), 68.0, 0.0, 4.19, ui.canvas.StrokeStyle { width: 5.0, ink: tone(it.rgb, 1.0), tail_feather_px: 240.0, caps: ui.CAP_ROUND, drift: .Spin { rad_per_s: speed } })
+        }
+        at(mut v, "place", 24.0, 24.0) { mut v =>
+            let face = v.style(ui.Style { radius: 48.0, bg: .Some(tone(0x14141cu32, 0.92)), border_w: 1.0, border: .Some(white(0.022)) })
+            v.row("disc", ui.Box { style: face, w: .Fixed(96.0), h: .Fixed(96.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", it.icon, 40.0, tone(it.rgb, 1.0)) }
+        }
+    }
+}
+
+fn part(mut v: ui.View<Msg>, name: str, which: Icon, ready: bool, look: ws.Look) {
+    let ink = if ready { tone(look.mint, 1.0) } else { quiet() }
+    let face = v.style(ui.Style { radius: 16.0, bg: .Some(tone(0x101018u32, 0.66)), border_w: 1.0, border: .Some(if ready { tone(look.mint, 0.12) } else { white(0.022) }) })
+    v.row(name, ui.Box { style: face, w: .Hug, h: .Fixed(32.0), gap: 8.0, pad: ui.Insets.xy(12.0, 0.0), align: .Center }) { mut v =>
+        icon(mut v, "i", which, 14.0, ink)
+        label(mut v, "t", name, 12.0, FACE_MEDIUM, ink)
+        if ready { icon(mut v, "on", .Check, 14.0, ink) } else { ui.kit.spinner(mut v, "wait", 12.0, ink) }
+    }
+}

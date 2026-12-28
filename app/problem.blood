@@ -10,3 +10,25 @@ pub fn problem(text: str) -> Problem { Problem { text: text.clone() } }
 pub fn Problem.because(p: Problem, what: str) -> Problem { Problem { text: "$what: ${p.text}" } }
 
 pub fn io_problem(what: str, e: std.sys.IoError) -> Problem { Problem { text: "$what: $e" } }
+
+/// One safe line of a failure for the window: no traces, and nothing that could hold a secret or a script.
+pub fn Problem.short(p: Problem) -> str {
+    for raw in p.text.split("\n") {
+        let line = raw.trim()
+        for lead in ["window-side:", "error:"] { if after(line, lead) is .Some(rest) { line = rest.trim() } }
+        let low = line.lower()
+        if line == "" || low.starts_with("caused by:") || low.starts_with("at ") || (line.byte(0) >= '0' && line.byte(0) <= '9') { continue }
+        if low.contains("permission denied") || low.contains("authentication failed") { return "No permission to complete the action" }
+        for hidden in ["password=", "password:", "token=", "token:", "secret=", "secret:", "credential=", "authorization:", "powershell", "-encodedcommand", "<domain", "{"] {
+            if low.contains(hidden) { return "Windows could not complete the action" }
+        }
+        return if line.len() > 240 { "${line[0..line.floor_char_boundary(240)]}…" } else { line.clone() }
+    }
+    "Windows could not complete the action"
+}
+
+test "a shown failure loses its trace and never carries a secret" {
+    assert problem("window-side: error: Start Windows first.\n  at line 3").short() == "Start Windows first."
+    assert problem("\nlogin failed, password=hunter2").short() == "Windows could not complete the action"
+    assert problem("mount: Permission denied").short() == "No permission to complete the action"
+}

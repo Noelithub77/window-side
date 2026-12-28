@@ -14,6 +14,9 @@ pub struct Live {
     watched: bool = true
     /// Whether the Windows password is in the keyring; `.None` when it cannot be asked.
     saved: Option<bool> = .None
+    /// Finished setup answers, until the window takes them.
+    offer: Option<Offer> = .None
+    draft: Option<Draft> = .None
 }
 
 pub fn unconfigured() -> Status { Status { unavailable_reason: .Some("Windows is not configured") } }
@@ -25,7 +28,7 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
     let saved = saved_for_config()
     live.with_mutex { mut l => l.desk = desk.clone(); l.saved = saved; l.seen += 1 }
     loop {
-        let status = read_status()
+        let status = read_progress()
         let reading: Option<Snapshot> = .None
         let watched = live.with_mutex { mut l => l.watched }
         if watched && status.vm is .Some(vm) && status.state is .Running {
@@ -59,18 +62,32 @@ fn Live.accept(mut l: Live, status: Status, reading: Option<Snapshot>, at: f64) 
 /// What a button asks for.
 /// Not showable, so a password can never end up in a printed action.
 pub enum Action {
+    Look, Draft(Choices), Apply(Plan), Ask(Agent)
+    StartFirstBoot, FinishFirstBoot
     Launch, Open, Stop, ForceStop, Restart(BootProfile)
     Resolution(u64, u64), SetUpLookingGlass, AddPanel
     SavePassword(str), ForgetPassword, Appear(Appearance)
 }
 
 /// Runs one action at a time until the channel closes.
-pub fn act(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+pub fn act(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     loop {
         let action = asked.recv() catch { std.sync.ChannelClosed {} => return }
-        let problem: Option<str> = try { perform(move action)?; .None } catch { e => .Some(e.text) }
-        if problem is .Some(text) { notify(.Critical, text) }
-        let status = read_status()
+        let offer: Option<Offer> = .None
+        let draft: Option<Draft> = .None
+        // Setup is always watched in the window, so only the rest also raises a notification.
+        let loud = !(action is .Look | .Draft(_) | .Apply(_) | .Ask(_))
+        let problem: Option<str> = try {
+            match move action {
+                .Look => offer = .Some(read_offer()?)
+                .Draft(choices) => draft = .Some(make_draft(choices)?)
+                other => perform(move other)?
+            }
+            .None
+        } catch {
+            e => { if loud { notify(.Critical, e.text) }; .Some(e.short()) }
+        }
+        let status = read_progress()
         let desk = read_desk()
         let saved = saved_for_config()
         live.with_mutex { mut l =>
@@ -78,14 +95,18 @@ pub fn act(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Cha
             l.desk = desk.clone()
             l.saved = saved
             l.problem = problem.clone()
+            if offer is .Some(_) { l.offer = offer.clone() }
+            if draft is .Some(_) { l.draft = draft.clone() }
             l.working = false
             l.seen += 1
         }
     }
 }
 
-pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
     if action is .Appear(look) { save_appearance(look)?; return }
+    if action is .Apply(plan) { apply_plan(plan)?; return }
+    if action is .Ask(agent) { open_agent(agent)?; return }
     let .Some(c) = Config.find()? else { fail problem("Windows is not configured") }
     let profile = boot_profile(c.gpu)
     match move action {
@@ -98,7 +119,9 @@ pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
         .ForgetPassword => forget_password(c.windows.user)?
         .SetUpLookingGlass => { let _ = install_looking_glass(c)? }
         .AddPanel => { let _ = add_panel()? }
-        .Appear(_) => {}
+        .StartFirstBoot => start_first_boot(c)?
+        .FinishFirstBoot => { let _ = finish_first_boot(c)? }
+        .Look | .Draft(_) | .Apply(_) | .Ask(_) | .Appear(_) => {}
         .Restart(profile) => restart_into(c, profile)?
     }
 }
@@ -141,6 +164,19 @@ pub fn read_status() -> Status needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         looking_glass: state is .Running && (boot_profile(c.gpu) == .Some(.Gpu) || last_shown_in_looking_glass())
         storage_error: if std.sys.Fs.exists(c.disk_link()) ?? false { .None } else { .Some("Windows disk not detected") }
     }
+}
+
+/// The status with how far first boot has come, which can take a question to Windows.
+fn read_progress() -> Status needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let status = read_status()
+    let found = Config.find() catch { Problem { .. } => .None }
+    if found is .Some(c) && c.needs_first_boot() {
+        status.first_boot = .Some(try {
+            let r = first_boot_status(c)?
+            FirstBoot { stage: r.stage, storage_ready: r.storage_ready, network_ready: r.network_ready }
+        } catch { Problem { .. } => FirstBoot { stage: if status.live() { .Drivers } else { .Start } } })
+    }
+    status
 }
 
 test "a stopped Windows clears the graph, a missed reading keeps it" {

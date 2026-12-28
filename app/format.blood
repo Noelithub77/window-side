@@ -8,6 +8,15 @@ fn tenth(value: f32) -> str {
 
 pub fn gib(mib: u64) -> str { "${(mib + 512) / 1024} GiB" }
 
+/// A size in the largest unit that keeps it at one or more.
+pub fn bytes_text(bytes: u64) -> str {
+    let names: [str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"]
+    let n = bytes.to_f32()
+    let unit: u64 = 0
+    while n >= 1024.0 && unit < 4 { n = n / 1024.0; unit += 1 }
+    if n >= 100.0 || unit == 0 { "${(n + 0.5).to_u64()} ${names[unit]}" } else { "${tenth(n)} ${names[unit]}" }
+}
+
 /// A transfer rate as a number and its unit, so each can be set in its own size.
 pub fn rate_parts(value: f32) -> (str, str) {
     if value >= 1048576.0 { (tenth(value / 1048576.0), "MB/s") } else { ("${(value / 1024.0 + 0.5).to_u64()}", "KB/s") }

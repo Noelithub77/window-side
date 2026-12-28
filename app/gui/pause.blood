@@ -51,7 +51,7 @@ fn draw_word(p: Pause, word: Word, mut v: ui.View<Msg>) {
     let name = match word { .ShutDown => "Shut down", .ForceStop => if warn { "Force stop anyway" } else { "Force stop" }, .Cancel => "Cancel" }
     v.stack(["shut-down", "force-stop", "cancel"][word.index()], ui.Box { w: .Fill, h: .Fixed(80.0) }) { mut v =>
         let lit = v.spring("on", if on { 1.0 } else { 0.0 }, motion.SETTLE)
-        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+        let hit = hit_face(mut v, 0.0, 0.0)
         v.button_box("hit", if warn { "Force stop anyway, unsaved work will be lost" } else { name }, .Fill, .Fill, hit, .Press(word))
         v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         let shade = v.style(ui.Style { opacity: 0.45 + 0.55 * lit, hover_opacity: .Some(0.75 + 0.25 * lit), inherit_hover: true })

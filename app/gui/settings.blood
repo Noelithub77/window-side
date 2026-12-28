@@ -83,8 +83,8 @@ fn owner_strip(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
             quiet_button(mut v, "no", "Cancel", .None, quiet(), true, .Ask(.None))
         } else {
             let now = s.status.boot_profile
-            segment(mut v, "linux", "Linux", now == .Some(.Normal), look.rose, on, if on && now != .Some(.Normal) { .Ask(.Some(.Normal)) } else { .Tick })
-            segment(mut v, "windows", "Windows", now == .Some(.Gpu), look.rose, on, if on && now != .Some(.Gpu) { .Ask(.Some(.Gpu)) } else { .Tick })
+            segment(mut v, "linux", "Linux", now == .Some(.Normal), look.rose, on, if on && now != .Some(.Normal) { .Ask(.Some(.Normal)) } else { .Nothing })
+            segment(mut v, "windows", "Windows", now == .Some(.Gpu), look.rose, on, if on && now != .Some(.Gpu) { .Ask(.Some(.Gpu)) } else { .Nothing })
         }
     }
 }
@@ -100,7 +100,7 @@ fn display_card(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
                 v.spacer("gap", .Fill, .Fixed(1.0))
                 for i in 0..SIZES.len {
                     let (name, _, _) = SIZES[i]
-                    segment(mut v, name, name, s.size == .Some(i), look.sky, running, if running { .Size(i) } else { .Tick })
+                    segment(mut v, name, name, s.size == .Some(i), look.sky, running, if running { .Size(i) } else { .Nothing })
                 }
             }
         }
@@ -108,7 +108,7 @@ fn display_card(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
             icon(mut v, "i", .MonitorPlay, 16.0, quiet())
             label(mut v, "t", "Looking Glass", 14.0, FACE_TEXT, white(0.95))
             v.spacer("gap", .Fill, .Fixed(1.0))
-            quiet_button(mut v, "set-up", "Set up", .None, white(0.95), running, if running { .SetUpLookingGlass } else { .Tick })
+            quiet_button(mut v, "set-up", "Set up", .None, white(0.95), running, if running { .SetUpLookingGlass } else { .Nothing })
         }
     }
 }
@@ -136,8 +136,8 @@ fn password_field(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
     let typed = letters(s.secret)
     let face = v.style(ui.Style { radius: 22.0, bg: .Some(white(0.016)), border_w: 1.0, border: .Some(if s.typing { tone(look.mint, 0.35) } else { white(0.02) }) })
     v.stack("field", ui.Box { style: face, w: .Fill, h: .Fixed(44.0) }) { mut v =>
-        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: 22.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
-        v.button_box("hit", "Windows password or PIN", .Fill, .Fill, hit, .Tick)
+        let hit = hit_face(mut v, 22.0, 0.0)
+        v.button_box("hit", "Windows password or PIN", .Fill, .Fill, hit, .Nothing)
         v.on_input() { move e =>
             match e.kind {
                 .Text { text } => .Send(.Type(text.clone()))
@@ -154,7 +154,7 @@ fn password_field(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             if typed == 0 { label(mut v, "hint", "Password or PIN", 14.0, FACE_TEXT, quiet()) } else { dots(mut v, std.num.min<u64>(typed, 24), white(0.9)) }
             v.spacer("gap", .Fill, .Fixed(1.0))
-            segment(mut v, "save", "Save", typed > 0, look.mint, free && typed > 0, if free && typed > 0 { .SavePassword } else { .Tick })
+            segment(mut v, "save", "Save", typed > 0, look.mint, free && typed > 0, if free && typed > 0 { .SavePassword } else { .Nothing })
         }
     }
 }
@@ -182,7 +182,7 @@ fn looks_card(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
 fn swatch(mut v: ui.View<Msg>, key: str, name: str, colors: ws.Look, picked: bool, look: ws.Look, move msg: Msg) {
     let face = v.style(ui.Style { radius: 30.0, bg: .Some(if picked { tone(look.mint, 0.02) } else { white(0.006) }), border_w: if picked { 1.5 } else { 1.0 }, border: .Some(if picked { tone(look.mint, 0.5) } else { white(0.022) }) })
     v.stack(key, ui.Box { style: face, w: .Fill, h: .Fixed(134.0) }) { mut v =>
-        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: 30.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.012)), pressed_bg: .Some(white(0.02)) })
+        let hit = hit_face(mut v, 30.0, 0.012)
         v.button_box("hit", name, .Fill, .Fill, hit, move msg)
         v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         let pad = v.style(ui.Style { pad: ui.Insets.all(12.0) })

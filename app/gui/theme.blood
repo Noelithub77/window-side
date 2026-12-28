@@ -6,6 +6,7 @@ const FACE_STRONG: u8 = 17u8
 const FACE_LIGHT: u8 = 18u8
 const FACE_HEAD: u8 = 19u8
 const FACE_MEDIUM: u8 = 20u8
+const FACE_MONO: u8 = 21u8
 
 fn white(alpha: f32) -> ui.Color { ui.Color.from_rgb(0xffffffu32, alpha) }
 fn dark(alpha: f32) -> ui.Color { ui.Color.from_rgb(0x15151cu32, alpha) }

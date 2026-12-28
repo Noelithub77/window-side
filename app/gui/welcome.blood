@@ -1,0 +1,208 @@
+/// The first screen on a computer without a setup.
+namespace ws.gui
+
+const ART: f32 = 420.0 / 360.0
+
+fn draw_welcome(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.desk.look()
+    // Everything under the picture has a fixed height, so the picture gives way in a low window.
+    let under: f32 = 32.0 + 98.0 + 32.0 + 36.0 + 32.0 + 88.0
+    let tall = std.num.max<f32>(120.0, std.num.min<f32>(230.0 * ART, h - 56.0 - 64.0 - under))
+    aurora(mut v, look, w, h)
+    v.col("welcome", ui.Box.fill()) { mut v =>
+        draw_name(look, mut v)
+        let enter = v.style(ui.Style { fade_enter: true, enter_dy: 12.0 })
+        v.col("middle", ui.Box { style: enter, w: .Fill, h: .Fill, gap: 32.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 40.0 }, align: .Center, justify: .Center }) { mut v =>
+            twin_windows(tall / 230.0, look, mut v)
+            v.col("words", ui.Box { w: .Hug, h: .Fixed(98.0), gap: 14.0, align: .Center }) { mut v =>
+                headline(look, mut v)
+                label(mut v, "line", "The Windows you already have. No reboot.", 16.0, FACE_TEXT, quiet())
+            }
+            readiness(s, look, mut v)
+            v.col("start", ui.Box { w: .Hug, h: .Fixed(88.0), gap: 8.0, align: .Center }) { mut v =>
+                go_button(mut v, "go", "Get started", .None, .Some(.ArrowRight), false, true, look, .Begin)
+                agent_button(s, look, mut v)
+            }
+        }
+    }
+    if s.sheet is .Agents { agent_menu(s, w, h, (h - 56.0 - 40.0 - under - tall) / 2.0 + 40.0 + 42.0, mut v) }
+}
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let x = ((a >> shift) & 255u32).to_f32()
+        let y = ((b >> shift) & 255u32).to_f32()
+        out = out | ((x + (y - x) * t + 0.5).to_u32() << shift)
+    }
+    out
+}
+
+fn headline(look: ws.Look, mut v: ui.View<Msg>) {
+    v.row("headline", ui.Box { w: .Hug, h: .Fixed(60.0), align: .Center }) { mut v =>
+        label(mut v, "windows", "Windows, right beside", 48.0, FACE_HEAD, white(0.97))
+        v.describe_heading()
+        v.spacer("space", .Fixed(12.0), .Fixed(1.0))
+        // One colour per letter stands in for a gradient across the word.
+        let letters: [str; 5] = ["L", "i", "n", "u", "x"]
+        for i in 0..5u64 {
+            let t = i.to_f32() / 4.0
+            let rgb = if t < 0.5 { mix(look.mint, look.sky, t * 2.0) } else { mix(look.sky, look.lavender, t * 2.0 - 1.0) }
+            label(mut v, letters[i], letters[i], 48.0, FACE_HEAD, tone(rgb, 1.0))
+        }
+    }
+}
+
+/// Places `body` at a point of the picture.
+@inline
+fn at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+fn slab(mut v: ui.View<Msg>, key: str, w: f32, h: f32, radius: f32, move style: ui.Style) {
+    let face = v.style(ui.Style { radius, ..style })
+    v.rect(key, ui.Box { style: face, w: .Fixed(w), h: .Fixed(h) })
+}
+
+/// Linux on the left and Windows beside it.
+fn twin_windows(k: f32, look: ws.Look, mut v: ui.View<Msg>) {
+    let size = ui.Size { w: 360.0 * k, h: 230.0 * k }
+    v.stack("art", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        v.decorative()
+        let soft = v.style(ui.Style { opacity: 0.09 })
+        v.canvas_static_styled("light-a", size, soft) { mut c => glow(mut c, 120.0 * k, 120.0 * k, 105.0 * k, look.lavender) }
+        v.canvas_static_styled("light-b", size, soft) { mut c => glow(mut c, 252.0 * k, 130.0 * k, 110.0 * k, look.mint) }
+        at(mut v, "linux", 58.0 * k, 44.0 * k) { mut v => slab(mut v, "pane", 170.0 * k, 122.0 * k, 18.0 * k, ui.Style { bg: .Some(tone(0x26262fu32, 1.0)), border_w: 1.0, border: .Some(white(0.03)), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.3 }) }
+        let lamps: [u32; 3] = [look.rose, look.peach, look.mint]
+        for i in 0..3u64 { at(mut v, ["lamp-a", "lamp-b", "lamp-c"][i], (74.4 + i.to_f32() * 12.0) * k, 58.4 * k) { mut v => slab(mut v, "dot", 7.2 * k, 7.2 * k, 3.6 * k, ui.Style { bg: .Some(tone(lamps[i], 1.0)) }) } }
+        // Lines write themselves, each at its own pace.
+        let grey: u32 = 0x9d9dabu32
+        let lines: [(f32, u32, u64); 4] = [(92.0, look.lavender, 7_000_000_000), (64.0, grey, 8_300_000_000), (110.0, grey, 7_600_000_000), (48.0, look.mint, 9_100_000_000)]
+        v.canvas("lines", size) { mut c, _t =>
+            for i in 0..4u64 {
+                let (long, rgb, period) = lines[i]
+                let y = (87.0 + i.to_f32() * 17.0) * k
+                let st = ui.canvas.StrokeStyle { width: 6.0 * k, ink: tone(rgb, 0.18), caps: ui.CAP_ROUND }
+                c.line(ui.canvas.Pt.new(81.0 * k, y), ui.canvas.Pt.new((75.0 + long) * k, y), st)
+                c.line(ui.canvas.Pt.new(81.0 * k, y), ui.canvas.Pt.new((75.0 + long) * k, y), ui.canvas.StrokeStyle { ink: tone(rgb, 0.75), drift: .Fill { period_ns: period }, ..st })
+            }
+        }
+        at(mut v, "windows", 190.0 * k, 70.0 * k) { mut v => slab(mut v, "pane", 140.0 * k, 116.0 * k, 20.0 * k, ui.Style { bg: .Some(tone(0x26262fu32, 1.0)), border_w: 1.0, border: .Some(white(0.03)), shadow_blur: 34.0, shadow_dy: 12.0, shadow_alpha: 0.4 }) }
+        at(mut v, "screen", 200.0 * k, 80.0 * k) { mut v => slab(mut v, "pane", 120.0 * k, 96.0 * k, 12.0 * k, ui.Style { bg: .Some(tone(look.ink, 0.8)) }) }
+        let shades: [f32; 4] = [1.0, 0.6, 0.6, 0.32]
+        for i in 0..4u64 {
+            at(mut v, ["p", "q", "r", "s"][i], (235.0 + (i % 2).to_f32() * 27.0) * k, (102.0 + (i / 2).to_f32() * 27.0) * k) { mut v => slab(mut v, "pane", 23.0 * k, 23.0 * k, 7.0 * k, ui.Style { bg: .Some(tone(look.mint, shades[i])) }) }
+        }
+        let stars: [(f32, f32, f32, u32, u64); 4] = [(36.0, 50.0, 7.0, look.peach, 3_200_000_000), (300.0, 36.0, 13.0, look.peach, 4_100_000_000), (24.0, 176.0, 8.0, look.lavender, 3_700_000_000), (344.0, 186.0, 7.0, look.mint, 4_600_000_000)]
+        v.canvas("stars", size) { mut c, _t => for (x, y, r, rgb, period) in stars { star(mut c, x * k, y * k, r * k, rgb, period) } }
+    }
+}
+
+/// A four-pointed spark, brightest in the middle, that breathes.
+fn star(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, rgb: u32, period: u64) {
+    let st = ui.canvas.StrokeStyle { width: r * 0.16, ink: tone(rgb, 0.95), caps: ui.CAP_ROUND, drift: .Breathe { period_ns: period, low: 0.25 } }
+    let mid = ui.canvas.Pt.new(x, y)
+    let tips: [ui.canvas.Pt; 4] = [ui.canvas.Pt.new(x, y - r), ui.canvas.Pt.new(x + r, y), ui.canvas.Pt.new(x, y + r), ui.canvas.Pt.new(x - r, y)]
+    c.line(tips[0], tips[2], st)
+    c.line(tips[1], tips[3], st)
+    c.line(mid, ui.canvas.Pt.new(x + 0.1, y), ui.canvas.StrokeStyle { width: r * 0.62, ..st })
+    // Curves nested towards the middle fill the spark's hollow sides.
+    for i in 0..4u64 { for n in 0..4u64 {
+        let pull = 0.3 * n.to_f32() / 3.0
+        let a = tips[i]; let b = tips[(i + 1) % 4]
+        let bend = ui.canvas.Pt.new(mid.x + (a.x + b.x - 2.0 * mid.x) * (0.12 - pull * 0.4), mid.y + (a.y + b.y - 2.0 * mid.y) * (0.12 - pull * 0.4))
+        c.quad_bezier(a, bend, b, st)
+    } }
+}
+
+fn plural(n: u64, word: str) -> str { if n == 1 { "1 $word" } else { "$n ${word}s" } }
+
+/// Whether this computer has what setup needs; the details show under the pointer.
+fn readiness(s: App, look: ws.Look, mut v: ui.View<Msg>) {
+    let found: Option<ws.Inventory> = match s.wizard.offer { .Some(o) => .Some(o.found.clone()), .None => .None }
+    let checks: Vec<(str, Icon, Option<bool>, str)> = match found {
+        .None => [("Windows", .HardDrive, .None, "Looking…"), ("IOMMU", .ShieldCheck, .None, "Looking…"), ("Tools", .Package, .None, "Looking…")]
+        .Some(f) => {
+            let packages: Vec<str> = []
+            for t in f.system.missing { for p in t.packages { packages.push(p.clone()) } }
+            let n = f.windows.len()
+            [
+                ("Windows", .HardDrive, .Some(n > 0), if n > 0 { "Found on ${plural(n, "partition")}" } else { "No Windows install found" }),
+                ("IOMMU", .ShieldCheck, .Some(f.system.iommu_enabled), if f.system.iommu_enabled { "Ready for GPU passthrough" } else { "Off: setup can turn it on" }),
+                ("Tools", .Package, .Some(f.system.missing.len() == 0), if f.system.missing.len() == 0 { "Everything installed" } else if packages.len() == 0 { "Some tools are missing" } else { "Setup installs ${std.text.join(packages, ", ")}" }),
+            ]
+        }
+    }
+    v.row("checks", ui.Box { w: .Hug, h: .Fixed(36.0), gap: 8.0 }) { mut v =>
+        for i in 0..checks.len() {
+            let (name, which, good, detail) = checks[i]
+            v.stack(name, ui.Box { w: .Hug, h: .Fixed(36.0) }) { mut v =>
+                let face = v.style(ui.Style { radius: 18.0, bg: .Some(tone(0x101018u32, 0.66)), border_w: 1.0, border: .Some(white(0.022)), focus_for: v.scope_id() })
+                v.row("chip", ui.Box { style: face, w: .Hug, h: .Fixed(36.0), gap: 8.0, pad: ui.Insets { left: 7.0, top: 0.0, right: 14.0, bottom: 0.0 }, align: .Center }) { mut v =>
+                    v.stack("sign", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v =>
+                        let round = v.style(ui.Style { radius: 12.0, bg: .Some(white(0.012)) })
+                        v.row("round", ui.Box { style: round, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", which, 14.0, quiet()) }
+                        let rgb = match good { .None => 0x9d9dabu32, .Some(yes) => if yes { look.mint } else { look.peach } }
+                        at(mut v, "state", 17.0, -1.0) { mut v => slab(mut v, "dot", 8.0, 8.0, 4.0, ui.Style { bg: .Some(tone(rgb, 1.0)) }) }
+                    }
+                    label(mut v, "t", name, 12.0, FACE_TEXT, white(0.95))
+                    v.describe(0u8, detail)
+                }
+                if s.wizard.over == .Some(100 + i) { hint(detail, mut v) }
+            }
+            watch_over(mut v, s.wizard.over, 100 + i)
+        }
+    }
+}
+
+/// A line of detail under what the pointer is on.
+fn hint(text: str, mut v: ui.View<Msg>) {
+    let above = v.style(ui.Style { overlay: true, blocks_input: false })
+    let wide = v.measure_text(text, ui.Font.sized(12.0, FACE_TEXT)) + 24.0
+    // One point wide, so the chips beside it stay where they are.
+    v.col("hint", ui.Box { style: above, w: .Fixed(1.0), h: .Hug, pad: ui.Insets { left: 0.0, top: 42.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let face = v.style(ui.Style { radius: 10.0, bg: .Some(tone(0x26262fu32, 1.0)), border_w: 1.0, border: .Some(white(0.03)) })
+        v.row("face", ui.Box { style: face, w: .Fixed(wide), h: .Fixed(28.0), pad: ui.Insets.xy(11.0, 0.0), align: .Center }) { mut v => label(mut v, "t", text, 12.0, FACE_TEXT, white(0.95)) }
+    }
+    v.decorative()
+}
+
+fn agent_button(s: App, look: ws.Look, mut v: ui.View<Msg>) {
+    let (name, which, ink) = match s.said {
+        .Some(done) => (done.clone(), Icon.Check, tone(look.mint, 1.0))
+        .None => (if s.desk.agents.len() > 0 { "Set up with an agent" } else { "Copy agent prompt" }, Icon.Bot, quiet())
+    }
+    quiet_button(mut v, "agent", name, .Some(which), ink, true, if s.desk.agents.len() > 0 { .Open(.Agents) } else { .CopyPrompt })
+}
+
+/// The agents found here, above the button that opens this.
+fn agent_menu(s: App, w: f32, h: f32, bottom: f32, mut v: ui.View<Msg>) {
+    let above = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("agents", ui.Box { style: above, w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Open(.None))
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("away", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(.Open(.None))
+        v.decorative()
+        v.col("place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom } }) { mut v =>
+            let face = v.style(ui.Style { radius: 18.0, bg: .Some(tone(0x1b1b24u32, 1.0)), border_w: 1.0, border: .Some(white(0.03)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.4 })
+            v.col("menu", ui.Box { style: face, w: .Fixed(192.0), h: .Hug, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                for a in s.desk.agents { menu_item(a.name(), .Bot, .AskAgent(a), mut v) }
+                v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(white(0.02)) }), w: .Fill, h: .Fixed(1.0) })
+                menu_item("Copy prompt", .Copy, .CopyPrompt, mut v)
+            }
+        }
+    }
+}
+
+fn menu_item(name: str, which: Icon, move msg: Msg, mut v: ui.View<Msg>) {
+    v.stack(name, ui.Box { w: .Fill, h: .Fixed(36.0) }) { mut v =>
+        let hit = hit_face(mut v, 12.0, 0.025)
+        v.button_box("hit", name, .Fill, .Fill, hit, move msg)
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.xy(12.0, 0.0), align: .Center }) { mut v =>
+            v.decorative()
+            icon(mut v, "i", which, 16.0, white(0.85))
+            label(mut v, "t", name, 14.0, FACE_TEXT, white(0.95))
+        }
+    }
+}

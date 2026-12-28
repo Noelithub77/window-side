@@ -85,7 +85,7 @@ fn draw_readings(s: App, w: f32, mut v: ui.View<Msg>) {
             let name = vital_name(kind)
             v.stack(name, ui.Box { w: .Fixed(cell), h: .Fixed(78.0) }) { mut v =>
                 let on = v.spring("on", if s.vital == kind { 1.0 } else { 0.0 }, motion.SETTLE)
-                let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: 14.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+                let hit = hit_face(mut v, 14.0, 0.0)
                 v.button_box("hit", name, .Fill, .Fill, hit, .Pick(kind))
                 v.describe(if s.vital == kind { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                 let shade = v.style(ui.Style { opacity: 0.56 + 0.44 * on, hover_opacity: .Some(0.8 + 0.2 * on), inherit_hover: true })

@@ -84,7 +84,7 @@ fn with_appearance(old: std.json.Value, name: str) -> str {
 
 /// Everything settings shows besides the VM itself.
 @derive(Eq, Show)
-pub struct Desk { appearance: Appearance = .Pastel, omarchy: bool = false, theme: Option<Look> = .None, panel: bool = false }
+pub struct Desk { appearance: Appearance = .Pastel, omarchy: bool = false, theme: Option<Look> = .None, panel: bool = false, agents: Vec<Agent> = [] }
 
 pub fn read_desk() -> Desk needs { std.sys.Env, std.sys.Fs } {
     let base = "${home()}/.config/omarchy"
@@ -92,7 +92,7 @@ pub fn read_desk() -> Desk needs { std.sys.Env, std.sys.Fs } {
     for file in ["manifest.json", "Panel.qml", "Service.qml"] {
         if !(std.sys.Fs.exists("$base/plugins/noel.window-side/$file") ?? false) { panel = false }
     }
-    Desk { appearance: saved_appearance(), omarchy: std.sys.Fs.exists(base) ?? false, theme: omarchy_look(), panel }
+    Desk { appearance: saved_appearance(), omarchy: std.sys.Fs.exists(base) ?? false, theme: omarchy_look(), panel, agents: find_agents() }
 }
 
 pub fn Desk.look(d: Desk) -> Look { if d.appearance is .Omarchy { d.theme ?? PASTEL } else { PASTEL } }

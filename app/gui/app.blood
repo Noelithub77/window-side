@@ -8,7 +8,7 @@ pub enum Page { Overview, Settings }
 pub enum Vital { Cpu, Memory, Gpu, Network }
 
 @derive(Copy, Eq, Show)
-pub enum Sheet { None, Power, Keys, Restart(ws.BootProfile) }
+pub enum Sheet { None, Power, Keys, Agents, Restart(ws.BootProfile) }
 
 @derive(Eq)
 pub enum Msg {
@@ -22,10 +22,15 @@ pub enum Msg {
     Owner(ws.BootProfile)
     Ask(Option<ws.BootProfile>)
     Change, SetUpLookingGlass, AddPanel
+    /// Setup: leaving the welcome screen, its steps and its answers.
+    Begin, LeaveSetup, Look, Next, GoStep(u64), Apply, Unfold
+    Install(str), Card(Option<str>), Memory(u64), Threads(u64), Over(Option<u64>)
+    AskAgent(ws.Agent), CopyPrompt, Unsay
+    StartFirst, FinishFirst
     Size(u64), Appear(ws.Appearance)
     Type(str), Erase, Paste, Typing(bool), SavePassword, Forget
     Close, Quit, BusReady
-    Done
+    Done, Nothing
 }
 
 pub struct App {
@@ -36,6 +41,10 @@ pub struct App {
     sheet: Sheet = .None
     pause: Pause = Pause {}
     desk: ws.Desk = ws.Desk {}
+    wizard: Wizard = Wizard {}
+    /// A short answer on the agent button, and text on its way to the clipboard.
+    said: Option<str> = .None
+    copying: Option<str> = .None
     saved: Option<bool> = .None
     /// The password being typed; it leaves with the save and is never shown.
     secret: str = ""
@@ -73,19 +82,60 @@ pub fn App.fixture(scenario: str) -> Option<App> {
 }
 
 /// The real Windows, before the first answer from libvirt.
-pub fn App.live() -> App { App { status: ws.Status { configured: true }, samples: [], waiting: true } }
+pub fn App.live(configured: bool, first: bool) -> App {
+    let boot: Option<ws.FirstBoot> = if first { .Some(ws.FirstBoot { stage: .Start }) } else { .None }
+    App { status: ws.Status { configured, first_boot: boot }, samples: [], waiting: true }
+}
+
+/// The screen for what is known: setup wins over first boot, and first boot over the pages.
+@derive(Copy, Eq, Show)
+pub enum Place { Welcome, Setup, FirstBoot(ws.FirstBoot), At(Page) }
+
+pub fn App.place(s: App) -> Place {
+    if s.wizard.open { return .Setup }
+    if !s.status.configured { return .Welcome }
+    if s.status.first_boot is .Some(boot) && !(boot.stage is .Complete) { return .FirstBoot(boot) }
+    .At(s.page)
+}
+
+/// Looks at the hardware once for the welcome screen or setup, without being asked.
+pub fn App.settle(mut s: App) {
+    if s.wizard.looked || !(s.place() is .Welcome | .Setup) || s.asked is .Some(_) { return }
+    s.look()
+}
+
+fn App.look(mut s: App) {
+    s.wizard.looked = true
+    s.problem = .None
+    if s.fixture { s.wizard.accept_offer(ws.fixture_offer()); return }
+    s.wizard.looking = true
+    s.asked = .Some(.Look)
+}
 
 /// Takes over what the background task last saw.
-pub fn App.accept(mut s: App, live: ws.Live) {
+pub fn App.accept(mut s: App, mut live: ws.Live) {
     s.status = live.status.clone()
     s.samples = live.history.samples.clone()
     s.problem = live.problem.clone()
     s.desk = live.desk.clone()
     s.saved = live.saved
     s.waiting = false
-    if !live.working { s.busy = .None }
+    if live.offer is .Some(offer) { s.wizard.accept_offer(offer); live.offer = .None }
+    if live.draft is .Some(d) { s.wizard.draft = .Some(d.clone()); live.draft = .None }
+    if !live.working { s.busy = .None; s.wizard.looking = false; s.settled() }
     if !s.status.live() { s.sheet = .None }
 }
+
+/// Setup's part once the background task is done: celebrate, or go back to where a plan failed.
+fn App.settled(mut s: App) {
+    if s.wizard.applying {
+        s.wizard.applying = false
+        if s.problem is .None { s.wizard.cheer = CHEER }
+    }
+    if s.wizard.open && s.wizard.step == REVIEW && s.wizard.draft is .None && s.problem is .Some(_) { s.wizard.step = REVIEW - 1 }
+}
+
+const CHEER: u64 = 3
 
 /// Adds typed or pasted text to the password.
 pub fn App.type_in(mut s: App, text: str) {
@@ -133,6 +183,11 @@ fn App.start(mut s: App, label: str, move action: ws.Action, move after: Msg, mu
     cmds.after(std.time.millis(900), .Done)
 }
 
+fn App.say(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
+    s.said = .Some(text.clone())
+    cmds.after(std.time.millis(2400), .Unsay)
+}
+
 pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Go(page) => { s.page = page; s.sheet = .None; s.asking = .None; s.secret = "" }
@@ -144,19 +199,29 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Step(forward) => s.pause.step(forward)
         .Press(word) => if s.pause.press(word) is .Some(next) { cmds.send(next) }
         .Tick => {
+            if s.wizard.cheer > 0 {
+                s.wizard.cheer -= 1
+                if s.wizard.cheer == 0 { s.wizard = Wizard {} }
+            }
             if !s.fixture || !s.status.live() { return }
             s.step += 1
+            if s.step % 3 == 0 && s.status.first_boot is .Some(boot) { s.status.first_boot = .Some(ws.fixture_next(boot)) }
             if s.samples.len() >= 48 { let _ = s.samples.remove(0) catch { std.NotFound {} => return } }
             s.samples.push(ws.fixture_sample(s.step))
         }
         .Done => {
             s.busy = .None
+            if s.wizard.applying { s.status = ws.fixture_status("first-boot-start") ?? s.status }
+            s.settled()
             let after = s.pending.clone()
             s.pending = .None
             match after {
                 .Some(.Launch) => { s.status = ws.fixture_status("status") ?? s.status; s.samples = ws.fixture_history() }
                 .Some(.Stop) => { s.status = ws.fixture_status("stopped") ?? s.status; s.samples = [] }
                 .Some(.Owner(profile)) => s.status.boot_profile = .Some(profile)
+                .Some(.Next) => if s.wizard.choices is .Some(c) { s.wizard.draft = .Some(ws.fixture_draft(c)) }
+                .Some(.StartFirst) => { s.status = ws.fixture_status("first-boot-ready") ?? s.status; s.status.first_boot = .Some(ws.FirstBoot { stage: .Drivers }) }
+                .Some(.FinishFirst) => { s.status.first_boot = .None; s.samples = ws.fixture_history() }
                 .Some(.SavePassword) => s.saved = .Some(true)
                 .Some(.Forget) => s.saved = .Some(false)
                 .Some(.Appear(a)) => s.desk.appearance = a
@@ -171,14 +236,47 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Stop => s.start("Shutting down", .Stop, .Stop, mut cmds)
         .ForceStop => s.start("Stopping", .ForceStop, .Stop, mut cmds)
         .Ask(profile) => s.asking = profile
-        .Change => s.problem = .Some("Changing the setup is not in the Blood app yet")
+        .Change => s.wizard = Wizard { open: true }
+        .Begin => { s.wizard.open = true; s.wizard.over = .None; s.sheet = .None }
+        .LeaveSetup => { s.wizard = Wizard {}; s.problem = .None }
+        .Look => s.look()
+        .GoStep(step) => { s.wizard.step = step; s.wizard.over = .None; s.problem = .None }
+        .Next => {
+            if s.busy is .Some(_) || !s.wizard.can_go_on() || s.wizard.step >= REVIEW { return }
+            s.wizard.step += 1
+            s.wizard.over = .None
+            s.problem = .None
+            if s.wizard.step == REVIEW && s.wizard.draft is .None && s.wizard.choices is .Some(c) { s.start("Planning", .Draft(c.clone()), .Next, mut cmds) }
+        }
+        .Apply => {
+            let .Some(d) = s.wizard.draft.clone() else { return }
+            if s.busy is .Some(_) { return }
+            s.wizard.applying = true
+            s.start("Applying", .Apply(d.plan.clone()), .Nothing, mut cmds)
+        }
+        .Unfold => s.wizard.changes = !s.wizard.changes
+        .Install(partition) => s.wizard.edit() { mut c => c.windows = partition.clone() }
+        .Card(address) => s.wizard.edit() { mut c => c.gpu = address.clone() }
+        .Memory(gib) => s.wizard.edit() { mut c => c.memory_mib = gib * 1024 }
+        .Threads(n) => s.wizard.edit() { mut c => c.vcpus = n }
+        .Over(what) => s.wizard.over = what
+        .AskAgent(agent) => {
+            s.sheet = .None
+            s.say("Opened in terminal", mut cmds)
+            if !s.fixture { s.asked = .Some(.Ask(agent)) }
+        }
+        .CopyPrompt => { s.sheet = .None; s.copying = .Some(ws.AGENT_PROMPT.clone()); s.say("Prompt copied", mut cmds) }
+        .Unsay => s.said = .None
+        .StartFirst => s.start("Starting", .StartFirstBoot, .StartFirst, mut cmds)
+        .FinishFirst => s.start("Finishing", .FinishFirstBoot, .FinishFirst, mut cmds)
+        .Nothing => {}
         .Size(i) => {
             let (_, w, h) = SIZES[i]
             s.size = .Some(i)
-            s.start("Resizing", .Resolution(w, h), .Tick, mut cmds)
+            s.start("Resizing", .Resolution(w, h), .Nothing, mut cmds)
         }
-        .SetUpLookingGlass => s.start("Setting up Looking Glass", .SetUpLookingGlass, .Tick, mut cmds)
-        .AddPanel => s.start("Adding to panel", .AddPanel, .Tick, mut cmds)
+        .SetUpLookingGlass => s.start("Setting up Looking Glass", .SetUpLookingGlass, .Nothing, mut cmds)
+        .AddPanel => s.start("Adding to panel", .AddPanel, .Nothing, mut cmds)
         .Appear(a) => if a != s.desk.appearance { s.start("Saving", .Appear(a), .Appear(a), mut cmds) }
         .Type(text) => s.type_in(text)
         .Erase => s.secret = without_last(s.secret)
@@ -201,6 +299,11 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
     let ground = v.style(ui.Style { gradient: .Some(ui.Gradient { from: dark(0.46), to: dark(0.60), vertical: true }) })
     v.stack("window", ui.Box.fill()) { mut v =>
         v.rect("ground", ui.Box { style: ground, w: .Fill, h: .Fill })
-        match s.page { .Overview => draw_overview(s, w, h, mut v), .Settings => draw_settings(s, w, mut v) }
+        match s.place() {
+            .Welcome => draw_welcome(s, w, h, mut v)
+            .Setup => draw_setup(s, w, h, mut v)
+            .FirstBoot(boot) => draw_first_boot(s, boot, w, h, mut v)
+            .At(page) => match page { .Overview => draw_overview(s, w, h, mut v), .Settings => draw_settings(s, w, mut v) }
+        }
     }
 }

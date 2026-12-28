@@ -1,0 +1,125 @@
+/// Pieces the welcome, setup and first boot screens share: their light, their steps and their one bright button.
+namespace ws.gui
+
+/// Ink on a bright surface.
+fn on_bright() -> ui.Color { tone(0x0c1418u32, 1.0) }
+
+/// Two distant lights behind the cards. They stand still, so an idle window costs nothing.
+fn aurora(mut v: ui.View<Msg>, look: ws.Look, w: f32, h: f32) {
+    v.rect("shade", ui.Box { style: v.style(ui.Style { bg: .Some(tone(look.ink, 0.62)) }), w: .Fill, h: .Fill })
+    let faint = v.style(ui.Style { opacity: 0.05 })
+    v.canvas_static_styled("light-a", ui.Size { w, h }, faint) { mut c => glow(mut c, w * 0.86, h * -0.05, h * 0.85, look.lavender) }
+    v.decorative()
+    v.canvas_static_styled("light-b", ui.Size { w, h }, faint) { mut c => glow(mut c, w * 0.08, h * 0.02, h * 0.5, look.sky) }
+    v.decorative()
+}
+
+/// The app's name over a screen without pages.
+fn draw_name(look: ws.Look, mut v: ui.View<Msg>) {
+    v.row("top", ui.Box { w: .Fill, h: .Fixed(56.0), gap: 11.0, pad: ui.Insets.xy(16.0, 0.0), align: .Center }) { mut v =>
+        mark(mut v, "mark", 15.0, look.mint)
+        label(mut v, "name", "window-side", 14.0, FACE_HEAD, white(0.95))
+    }
+}
+
+/// A large rounded tile for a heading or a card.
+fn big_tile(mut v: ui.View<Msg>, key: str, which: Icon, rgb: u32) {
+    let face = v.style(ui.Style { radius: 20.0, bg: .Some(tone(rgb, 0.055)), border_w: 1.0, border: .Some(tone(rgb, 0.07)) })
+    v.row(key, ui.Box { style: face, w: .Fixed(56.0), h: .Fixed(56.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "i", which, 24.0, tone(rgb, 1.0)) }
+}
+
+/// The one bright action, with a soft halo and a light that passes over it.
+fn go_button(mut v: ui.View<Msg>, key: str, name: str, lead: Option<Icon>, tail: Option<Icon>, busy: bool, on: bool, look: ws.Look, move msg: Msg) {
+    let ready = on && !busy
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(44.0) }) { mut v =>
+        let face = ui.Style { radius: 22.0, bg: .Some(tone(look.mint, 1.0)), opacity: if ready { 1.0 } else { 0.45 }, clip_children: true, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.35 }
+        let b = ui.Box { w: .Hug, h: .Fixed(44.0), gap: 8.0, pad: ui.Insets.xy(24.0, 0.0) }
+        press(mut v, "pill", name, b, face, 0.2, if ready { msg } else { .Nothing }) { mut v =>
+            if busy { ui.kit.spinner(mut v, "spin", 15.0, on_bright()) }
+            if lead is .Some(i) { icon(mut v, "lead", i, 16.0, on_bright()) }
+            label(mut v, "t", name, 14.0, FACE_STRONG, on_bright())
+            if tail is .Some(i) { icon(mut v, "tail", i, 16.0, on_bright()) }
+        }
+        if ready {
+            v.canvas("sweep", ui.Size { w: 110.0, h: 44.0 }) { mut c, _t =>
+// Nested windows of one line, so the light has no hard front.
+                for i in 0..5u64 {
+                    let edge = i.to_f32() * 0.035
+                    c.line(ui.canvas.Pt.new(22.0, 22.0), ui.canvas.Pt.new(88.0, 22.0), ui.canvas.StrokeStyle { width: 40.0, ink: white(0.03), s0: edge, s1: 0.36 - edge, drift: .Slide { period_ns: 5_000_000_000 } })
+                }
+            }
+            v.decorative()
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum Reach { Done, Now, Later }
+
+fn reach(i: u64, now: u64) -> Reach { if i < now { .Done } else if i == now { .Now } else { .Later } }
+
+/// One step of a track: checked once done, lit while it is the current one.
+fn bead(mut v: ui.View<Msg>, key: str, which: Icon, at: Reach, rgb: u32, look: ws.Look) {
+    v.stack(key, ui.Box { w: .Fixed(40.0), h: .Fixed(40.0) }) { mut v =>
+        if at is .Now {
+            // The glow is wider than its step.
+            v.row("spill", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                let soft = v.style(ui.Style { opacity: 0.35 })
+                v.canvas_static_styled("glow", ui.Size { w: 40.0, h: 40.0 }, soft) { mut c => glow(mut c, 20.0, 20.0, 38.0, rgb) }
+                v.decorative()
+            }
+        }
+        let (bg, rim, ink) = match at {
+            .Done => (0x1c1c25u32, tone(look.mint, 0.18), tone(look.mint, 1.0))
+            .Now => (rgb, tone(rgb, 1.0), on_bright())
+            .Later => (0x1c1c25u32, white(0.022), quiet())
+        }
+        let face = v.style(ui.Style { radius: 20.0, bg: .Some(tone(bg, 1.0)), border_w: 1.0, border: .Some(rim) })
+        v.row("face", ui.Box { style: face, w: .Fixed(40.0), h: .Fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "i", if at is .Done { .Check } else { which }, 16.0, ink)
+        }
+    }
+}
+
+/// A card that is one of several answers.
+@inline
+fn choice(mut v: ui.View<Msg>, key: str, name: str, picked: bool, on: bool, h: f32, look: ws.Look, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let lit = tone(look.mint, 0.5)
+    let face = v.style(ui.Style { radius: 30.0, bg: .Some(tone(0x101018u32, 0.66)), border_w: if picked { 1.5 } else { 1.0 }, border: .Some(if picked { lit } else { white(0.022) }), opacity: if on { 1.0 } else { 0.5 }, clip_children: true })
+    v.stack(key, ui.Box { style: face, w: .Fill, h: .Fixed(h) }) { mut v =>
+        if picked {
+            let wash = v.style(ui.Style { radius: 30.0, gradient: .Some(ui.Gradient { from: tone(look.mint, 0.018), to: tone(look.mint, 0.0) }) })
+            v.rect("wash", ui.Box { style: wash, w: .Fill, h: .Fill })
+        }
+        if on {
+            let hit = hit_face(mut v, 30.0, 0.01)
+            v.button_box("hit", name, .Fill, .Fill, hit, move msg)
+            v.describe_radio(picked)
+        }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.col("body", ui.Box { w: .Fill, h: .Fill, gap: 16.0 }) { mut v => body(mut v) }
+            let dot = v.style(ui.Style { radius: 10.0, bg: .Some(if picked { tone(look.mint, 1.0) } else { ui.Color.clear() }), border_w: 1.0, border: .Some(if picked { tone(look.mint, 1.0) } else { white(0.06) }) })
+            v.row("dot", ui.Box { style: dot, w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center }) { mut v => if picked { icon(mut v, "on", .Check, 12.0, on_bright()) } }
+        }
+    }
+}
+
+/// A small pill with an icon and a word.
+fn pill(mut v: ui.View<Msg>, key: str, which: Option<Icon>, name: str) {
+    let face = v.style(ui.Style { radius: 12.0, bg: .Some(white(0.014)), border_w: 1.0, border: .Some(white(0.022)) })
+    v.row(key, ui.Box { style: face, w: .Hug, h: .Fixed(24.0), gap: 6.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
+        if which is .Some(i) { icon(mut v, "i", i, 12.0, quiet()) }
+        label(mut v, "t", name, 12.0, FACE_MEDIUM, white(0.92))
+    }
+}
+
+/// Reports the pointer entering and leaving what was just drawn, once each.
+fn watch_over(mut v: ui.View<Msg>, now: Option<u64>, me: u64) {
+    v.on_input() { move e =>
+        match e.kind {
+            .Move => if now == .Some(me) { .Pass } else { .Send(.Over(.Some(me))) }
+            .Leave => if now == .Some(me) { .Send(.Over(.None)) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}

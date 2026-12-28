@@ -23,10 +23,18 @@ fn icon<M>(mut v: ui.View<M>, key: str, which: Icon, size: f32, ink: ui.Color) {
     v.decorative()
 }
 
+/// The invisible button named "hit" under a drawn face; it shows the pointer, and a ring on keyboard focus.
+fn hit_face<M>(mut v: ui.View<M>, radius: f32, hover: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius, focus_for: v.scope_id().child("hit")
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(white(hover)), pressed_bg: .Some(white(hover * 1.7))
+    })
+}
+
 /// A button whose face is any content: `body` paints over one invisible, focusable hit target.
 @inline
 fn press<M>(mut v: ui.View<M>, key: str, name: str, box: ui.Box, face: ui.Style, hover: f32, move msg: M, body: |mut ui.View<M>| -> ()) {
-    let shell = v.style(ui.Style { pad: ui.Insets.zero(), ..face })
+    let shell = v.style(ui.Style { pad: ui.Insets.zero(), focus_for: v.scope_id().child(key).child("hit"), ..face })
     v.stack(key, ui.Box { style: shell, w: box.w, h: box.h }) { mut v =>
         let hit = v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: face.radius

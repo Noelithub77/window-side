@@ -1,0 +1,91 @@
+/// What setup shows in the window: the hardware found, the first choices, and a plan as a few facts.
+namespace ws
+
+@derive(Eq, Show)
+pub struct Offer { found: Inventory, choices: Option<Choices> }
+
+/// The plan people review is the plan that is applied.
+@derive(Eq, Show)
+pub struct Draft { facts: Vec<(str, str)>, plan: Plan }
+
+pub fn read_offer() -> Offer needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let found = detect()?
+    let existing = Config.find() catch { Problem { .. } => .None }
+    let choices = found.default_choices(existing)
+    Offer { found, choices }
+}
+
+/// Looks again first, so a drive unplugged since the first look cannot be planned for.
+pub fn make_draft(choices: Choices) -> Draft needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let found = detect()?
+    let existing = Config.find() catch { Problem { .. } => .None }
+    let plan = make_plan(found, choices, existing)?
+    Draft { facts: facts(found, choices), plan }
+}
+
+pub fn facts(found: Inventory, choices: Choices) -> Vec<(str, str)> {
+    let windows = choices.windows.clone()
+    for w in found.windows { if w.partition == choices.windows { windows = "${drive_name(w)} · ${share_name(w)}" } }
+    let card = "Virtual display"
+    if choices.gpu is .Some(address) { for g in found.gpus { if g.address == address { card = g.name.clone() } } }
+    [("Windows", windows), ("Graphics", card), ("Memory", memory_text(choices.memory_mib)), ("Processor", "${choices.vcpus} threads")]
+}
+
+pub fn drive_name(w: WindowsInstall) -> str { if w.disk_model.trim() == "" { w.partition.clone() } else { w.disk_model.trim().clone() } }
+
+fn share_name(w: WindowsInstall) -> str {
+    if w.mode is .Whole { return "whole drive" }
+    let bytes = std.bytes.of_str(w.partition)
+    let at = bytes.len()
+    while at > 0 && bytes[at - 1] >= '0' && bytes[at - 1] <= '9' { at -= 1 }
+    if at == bytes.len() { "partition" } else { "partition ${w.partition[at..bytes.len()]}" }
+}
+
+fn memory_text(mib: u64) -> str {
+    let tenths = (mib * 10 + 512) / 1024
+    if tenths % 10 == 0 { "${tenths / 10} GiB" } else { "${tenths / 10}.${tenths % 10} GiB" }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Vendor { Nvidia, Amd, Intel, Other }
+
+pub fn FoundGpu.vendor(g: FoundGpu) -> Vendor {
+    if g.ids.len() == 0 { return .Other }
+    let id = g.ids[0]
+    if id.starts_with("10de:") { .Nvidia } else if id.starts_with("1002:") { .Amd } else if id.starts_with("8086:") { .Intel } else { .Other }
+}
+
+pub fn Inventory.usable(i: Inventory, address: str) -> bool {
+    for g in i.usable_gpus() { if g.address == address { return true } }
+    false
+}
+
+/// Why a card can or cannot go to Windows.
+pub fn Inventory.card_note(i: Inventory, g: FoundGpu) -> str {
+    if i.usable(g.address) { return if g.blocker == .Some(.IommuOff) { "Passthrough · turns on IOMMU" } else { "Passthrough" } }
+    match g.blocker {
+        .Some(.HostDisplay) => "Linux draws its screen with it"
+        .Some(.IommuOff) => "IOMMU is off"
+        .Some(.SharedGroup) => "Shares its IOMMU group"
+        .None => if i.system.boot_profile is .Some(_) { "Unavailable" } else { "Boot loader has no GPU profile" }
+    }
+}
+
+test "facts name the drive, its share and the chosen card" {
+    let offer = fixture_offer()
+    let c = offer.choices ?? Choices { windows: "", gpu: .None, memory_mib: 0, vcpus: 0, plugin: false }
+    assert facts(offer.found, c) == [("Windows", "Samsung 990 Pro · whole drive"), ("Graphics", "NVIDIA GeForce RTX 4060 Laptop GPU"), ("Memory", "16 GiB"), ("Processor", "10 threads")]
+    c.windows = "/dev/sda2"
+    c.gpu = .None
+    c.memory_mib = 2560
+    let other = facts(offer.found, c)
+    assert other[0] == ("Windows", "Crucial MX500 · partition 2") && other[1] == ("Graphics", "Virtual display") && other[2] == ("Memory", "2.5 GiB")
+}
+
+test "a card setup cannot hand over says why" {
+    let found = fixture_offer().found
+    assert found.card_note(found.gpus[0]) == "Passthrough"
+    assert found.card_note(found.gpus[1]) == "Linux draws its screen with it"
+    found.system.boot_profile = .None
+    assert found.card_note(found.gpus[0]) == "Boot loader has no GPU profile"
+}

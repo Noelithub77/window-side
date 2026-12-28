@@ -25,7 +25,7 @@ pub fn fixture_status(scenario: str) -> Option<Status> {
 }
 
 pub fn fixture_desk() -> Desk {
-    Desk { omarchy: true, theme: .Some(Look { mint: 0x7aa2f7u32, lavender: 0xbb9af7u32, rose: 0xf7768eu32, sky: 0x9ece6au32, peach: 0xe0af68u32, ink: 0x1a1b26u32 }) }
+    Desk { agents: [.Claude, .Codex], omarchy: true, theme: .Some(Look { mint: 0x7aa2f7u32, lavender: 0xbb9af7u32, rose: 0xf7768eu32, sky: 0x9ece6au32, peach: 0xe0af68u32, ink: 0x1a1b26u32 }) }
 }
 
 priv fn wave(t: f32, rate: f32, phase: f32) -> f32 { std.f32.sin(t * rate + phase) }
@@ -46,4 +46,62 @@ pub fn fixture_history() -> Vec<Sample> {
     let out: Vec<Sample> = []
     for i in 0..HISTORY { out.push(fixture_sample(i)) }
     out
+}
+
+fn fixture_windows(partition: str, model: str, size: u64, disk_size: u64, mode: DiskMode) -> WindowsInstall {
+    WindowsInstall {
+        disk: partition.clone(), disk_model: model.clone(), disk_id: .Some("test"), disk_guid: "", disk_size: disk_size << 30, partition: partition.clone(), size: size << 30
+        filesystem_uuid: "AB", part_uuid: "", bitlocker: false, esp: .None, mounts: [], shares_linux: mode is .Partition, mode
+    }
+}
+
+pub fn fixture_offer() -> Offer {
+    let card = "0000:01:00.0"
+    let threads: Vec<u64> = []
+    for i in 0..20u64 { threads.push(i) }
+    Offer {
+        found: Inventory {
+            windows: [fixture_windows("/dev/nvme0n1p3", "Samsung 990 Pro", 950, 1024, .Whole), fixture_windows("/dev/sda2", "Crucial MX500", 420, 500, .Partition)]
+            gpus: [
+                FoundGpu { address: card.clone(), name: "NVIDIA GeForce RTX 4060 Laptop GPU", ids: ["10de:28e0", "10de:22be"], audio_address: .None, driver: .None, blocker: .None },
+                FoundGpu { address: "0000:00:02.0", name: "Intel Iris Xe Graphics", ids: ["8086:a7a0"], audio_address: .None, driver: .None, blocker: .Some(.HostDisplay) },
+            ]
+            system: HostFacts {
+                cpus: threads.clone(), performance_cpus: threads.slice(0, 12), efficiency_cpus: threads.slice(12, 20), threads_per_core: 2, memory_mib: 32768, iommu_enabled: true, iommu_flag: "intel_iommu=on"
+                boot_profile: .Some(RunningBoot { loader: .Limine, initramfs: .Mkinitcpio, kernel: "linux", source: "", entry: "", contents: "" }), limine_kernel: .None, refresh_hz: "60", user: "tester", omarchy: true
+                distro: .Some(.Arch), missing: []
+            }
+        }
+        choices: .Some(Choices { windows: "/dev/nvme0n1p3", gpu: .Some(card), memory_mib: 16384, vcpus: 10, plugin: true })
+    }
+}
+
+pub fn fixture_draft(choices: Choices) -> Draft {
+    Draft {
+        facts: facts(fixture_offer().found, choices)
+        plan: Plan {
+            config: Config {
+                vm: VmConfig { name: "window-side", memory_mib: choices.memory_mib, vcpus: choices.vcpus, virtio: false }, disk: DiskConfig { mode: .Whole, id: "test", windows_partition_uuid: "AB" }
+                gpu: .None, windows: WindowsConfig { user: "tester", provisioned: false, refresh_hz: "60" }
+            }
+            domain_xml: "<domain type=\"kvm\">\n  <name>window-side</name>\n  <memory unit=\"MiB\">${choices.memory_mib}</memory>\n  <vcpu placement=\"static\">${choices.vcpus}</vcpu>\n  <os firmware=\"efi\">\n    <type arch=\"x86_64\" machine=\"q35\">hvm</type>\n  </os>\n</domain>\n"
+            root: RootPlan {
+                user: "tester", distro: .Some(.Arch), packages: [], groups: ["libvirt", "kvm"], virtual_disk: .None, gpu_kernel: .None, boot_profile: .None
+                files: [
+                    plain("/etc/modprobe.d/window-side-vfio.conf", "options vfio-pci ids=10de:28e0,10de:22be\nsoftdep nvidia pre: vfio-pci\n"),
+                    plain("/etc/default/limine", "# window-side GPU profile\nKERNEL_CMDLINE[gpu]+=\" intel_iommu=on vfio-pci.ids=10de:28e0,10de:22be\"\n"),
+                ]
+            }
+            plugin: choices.plugin, notes: ["Linux keeps the Intel GPU for its own screen.", "A GPU boot entry is added to Limine."]
+        }
+    }
+}
+
+/// Walks first boot along so each stage can be seen.
+pub fn fixture_next(boot: FirstBoot) -> FirstBoot {
+    match boot.stage {
+        .Drivers => if boot.storage_ready == .Some(true) { FirstBoot { stage: .SignIn, storage_ready: .Some(true), network_ready: .Some(true) } } else { FirstBoot { stage: .Drivers, storage_ready: .Some(true), network_ready: .Some(false) } }
+        .SignIn => FirstBoot { stage: .Ready, storage_ready: .Some(true), network_ready: .Some(true) }
+        _ => boot
+    }
 }

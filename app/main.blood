@@ -8,6 +8,7 @@ priv fn fonts(dir: str) -> ui.app.FontSet {
     set.add(18u8, "$dir/inter-light.ttf")
     set.add(19u8, "$dir/bricolage-semibold.ttf")
     set.add(20u8, "$dir/inter-medium.ttf")
+    set.add(21u8, "$dir/jetbrains-mono-regular.ttf")
     set
 }
 
@@ -56,11 +57,14 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         // Another window-side is running, and now shows itself.
         if !link.claim(fd) { return 0 }
     } else { std.sys.Stdio.eprintln("window-side: running without a session bus, so without a tray icon") }
+    // An unreadable config still counts as a setup, and the status then says what is wrong with it.
+    let known = try Config.find()
+    let (configured, first) = match known { .Ok(found) => match found { .Some(c) => (true, c.needs_first_boot()), .None => (false, false) }, .Err(_) => (true, false) }
     scope {
         let stop = std.tasks.scope_token()
         let watcher = fork { let mine = live.share(); defer mine.release_mutex(); watch(mine, stop) }
         let actor = fork { let mine = live.share(); defer mine.release_mutex(); act(mine, asked) }
-        let code = window(ws.gui.App.live(), live, asked, bus, mut link)
+        let code = window(ws.gui.App.live(configured, first), live, asked, bus, mut link)
         // Quitting mid-launch still finishes the launch; only the watching stops at once.
         asked.close()
         actor.join_ok()
@@ -106,10 +110,15 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
             let _ = r.with_window(ui.app.MAIN) { mut w => if w.clipboard_read() is .Some(text) { state.type_in(text) } }
             r.invalidate(ui.app.MAIN)
         }
+        if state.copying is .Some(text) {
+            let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) }
+            state.copying = .None
+        }
         live.with_mutex { mut l =>
             l.watched = state.shown
-            if l.seen != seen { seen = l.seen; state.accept(l) }
+            if l.seen != seen { seen = l.seen; state.accept(mut l) }
         }
+        state.settle()
         if bus is .Some(fd) {
             if state.bus_ready {
                 state.bus_ready = false
