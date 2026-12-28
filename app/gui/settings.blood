@@ -1,0 +1,208 @@
+/// Settings: the VM, its display, the sign-in password and the look, as cards.
+namespace ws.gui
+
+const SIZES: [(str, u64, u64); 3] = [("1080p", 1920, 1080), ("1440p", 2560, 1440), ("4K", 3840, 2160)]
+
+fn draw_settings(s: App, w: f32, mut v: ui.View<Msg>) {
+    let look = s.desk.look()
+    let side = std.num.max<f32>(32.0, (w - 960.0) / 2.0)
+    let free = s.busy is .None && !s.waiting
+    let ground = v.style(ui.Style { bg: .Some(tone(look.ink, 0.5)) })
+    v.rect("shade", ui.Box { style: ground, w: .Fill, h: .Fill })
+    v.key(.Escape, ui.Mods {}, .Go(.Overview))
+    v.col("settings", ui.Box.fill()) { mut v =>
+        draw_top(s, look, mut v)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: side, top: 8.0, right: side, bottom: 40.0 } })
+        v.scroll("page", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
+            v.row("columns", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                v.col("left", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                    if s.status.vm is .Some(vm) { machine(s, vm, look, free, mut v) }
+                    display_card(s, look, free, mut v)
+                }
+                v.col("right", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
+                    if s.saved is .Some(saved) { password_card(s, saved, look, free, mut v) }
+                    looks_card(s, look, free, mut v)
+                    v.row("version", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                        mark(mut v, "mark", 12.0, look.mint)
+                        label(mut v, "n", ws.VERSION, 12.0, FACE_TEXT, quiet())
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The app's name, the two pages, and what is happening right now.
+fn draw_top(s: App, look: ws.Look, mut v: ui.View<Msg>) {
+    v.stack("top", ui.Box { w: .Fill, h: .Fixed(56.0) }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0) })
+        v.row("ends", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 11.0, align: .Center }) { mut v =>
+            mark(mut v, "mark", 15.0, look.mint)
+            label(mut v, "name", "window-side", 14.0, FACE_HEAD, white(0.95))
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            if s.busy is .Some(text) {
+                ui.kit.spinner(mut v, "spin", 14.0, quiet())
+                label(mut v, "busy", text, 13.0, FACE_TEXT, quiet())
+            } else if s.problem is .Some(text) { label(mut v, "problem", text, 13.0, FACE_TEXT, tone(look.rose, 1.0)) }
+        }
+        v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let face = v.style(ui.Style { radius: 19.0, pad: ui.Insets.all(4.0), bg: .Some(tone(0x101018u32, 0.66)), border_w: 1.0, border: .Some(white(0.022)) })
+            v.row("pages", ui.Box { style: face, w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                segment(mut v, "overview", "Overview", false, look.mint, true, .Go(.Overview))
+                segment(mut v, "settings", "Settings", true, look.mint, true, .Go(.Settings))
+            }
+        }
+    }
+}
+
+fn machine(s: App, vm: ws.VmSummary, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    card(mut v, "machine", "Windows", .HardDrive, look.mint, { mut v => quiet_button(mut v, "change", "Change", .Some(.SlidersHorizontal), white(0.95), free, .Change) }) { mut v =>
+        v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("a", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                spec(mut v, "memory", .MemoryStick, look.lavender, "${vm.memory_mib / 1024} GB", "Memory")
+                spec(mut v, "threads", .Cpu, look.mint, "${vm.vcpus}", "Threads")
+            }
+            v.row("b", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                spec(mut v, "graphics", .Gpu, look.rose, if vm.gpu is .Some(_) { "Passthrough" } else { "Virtual" }, "Graphics")
+                spec(mut v, "storage", .HardDrive, look.sky, if vm.disk_mode is .Whole { "Whole drive" } else { "Partition" }, "Storage")
+            }
+        }
+        if vm.gpu is .Some(_) { owner_strip(s, look, free, mut v) }
+    }
+}
+
+/// Who gets the graphics card. Changing it restarts the computer, so it asks once more.
+fn owner_strip(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    let on = free && !s.status.live()
+    strip(mut v, "owner") { mut v =>
+        icon(mut v, "i", .Gpu, 16.0, quiet())
+        label(mut v, "t", "Graphics card", 14.0, FACE_TEXT, white(0.95))
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        if s.asking is .Some(profile) {
+            quiet_button(mut v, "sure", "Restart computer", .Some(.RotateCcw), tone(look.rose, 1.0), on, .Owner(profile))
+            quiet_button(mut v, "no", "Cancel", .None, quiet(), true, .Ask(.None))
+        } else {
+            let now = s.status.boot_profile
+            segment(mut v, "linux", "Linux", now == .Some(.Normal), look.rose, on, if on && now != .Some(.Normal) { .Ask(.Some(.Normal)) } else { .Tick })
+            segment(mut v, "windows", "Windows", now == .Some(.Gpu), look.rose, on, if on && now != .Some(.Gpu) { .Ask(.Some(.Gpu)) } else { .Tick })
+        }
+    }
+}
+
+fn display_card(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    let running = free && s.status.state is .Running
+    card(mut v, "display", "Display", .MonitorSmartphone, look.sky, { mut v => v.spacer("none", .Fixed(1.0), .Fixed(1.0)) }) { mut v =>
+        // On Looking Glass, Windows takes its viewer's size instead.
+        if !s.status.looking_glass {
+            strip(mut v, "sizes") { mut v =>
+                icon(mut v, "i", .Monitor, 16.0, quiet())
+                label(mut v, "t", "Resolution", 14.0, FACE_TEXT, white(0.95))
+                v.spacer("gap", .Fill, .Fixed(1.0))
+                for i in 0..SIZES.len {
+                    let (name, _, _) = SIZES[i]
+                    segment(mut v, name, name, s.size == .Some(i), look.sky, running, if running { .Size(i) } else { .Tick })
+                }
+            }
+        }
+        strip(mut v, "looking-glass") { mut v =>
+            icon(mut v, "i", .MonitorPlay, 16.0, quiet())
+            label(mut v, "t", "Looking Glass", 14.0, FACE_TEXT, white(0.95))
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            quiet_button(mut v, "set-up", "Set up", .None, white(0.95), running, if running { .SetUpLookingGlass } else { .Tick })
+        }
+    }
+}
+
+fn password_card(s: App, saved: bool, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    card(mut v, "sign-in", "Sign-in", .KeyRound, look.peach, { mut v => if saved { done_chip(mut v, "saved", "Saved", look.mint) } }) { mut v =>
+        if saved {
+            v.row("stored", ui.Box { w: .Fill, h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+                dots(mut v, 8, tone(0x9d9dabu32, 0.6))
+                v.spacer("gap", .Fill, .Fixed(1.0))
+                quiet_button(mut v, "forget", "Forget", .Some(.Trash2), quiet(), free, .Forget)
+            }
+        } else { password_field(s, look, free, mut v) }
+    }
+}
+
+fn dots(mut v: ui.View<Msg>, n: u64, ink: ui.Color) {
+    let face = v.style(ui.Style { radius: 4.0, bg: .Some(ink) })
+    v.row("dots", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v => for i in 0..n { v.stack_ix(i, ui.Box { style: face, w: .Fixed(8.0), h: .Fixed(8.0) }) { mut _v => () } } }
+    v.decorative()
+}
+
+/// Shows only dots: a normal field would hand the password to screen readers and the clipboard.
+fn password_field(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    let typed = letters(s.secret)
+    let face = v.style(ui.Style { radius: 22.0, bg: .Some(white(0.016)), border_w: 1.0, border: .Some(if s.typing { tone(look.mint, 0.35) } else { white(0.02) }) })
+    v.stack("field", ui.Box { style: face, w: .Fill, h: .Fixed(44.0) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: 22.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+        v.button_box("hit", "Windows password or PIN", .Fill, .Fill, hit, .Tick)
+        v.on_input() { move e =>
+            match e.kind {
+                .Text { text } => .Send(.Type(text.clone()))
+                .Key { key: .Space, .. } => .Send(.Type(" "))
+                .Key { key: .Backspace, .. } => .Send(.Erase)
+                .Key { key: .Enter, .. } => .Send(.SavePassword)
+                .Key { key: .Char { ch }, .. } => if ch == 118u32 && e.mods.ctrl { .Send(.Paste) } else { .Pass }
+                .Focus => .Send(.Typing(true))
+                .Blur => .Send(.Typing(false))
+                _ => .Pass
+            }
+        }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 5.0, bottom: 0.0 } })
+        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            if typed == 0 { label(mut v, "hint", "Password or PIN", 14.0, FACE_TEXT, quiet()) } else { dots(mut v, std.num.min<u64>(typed, 24), white(0.9)) }
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            segment(mut v, "save", "Save", typed > 0, look.mint, free && typed > 0, if free && typed > 0 { .SavePassword } else { .Tick })
+        }
+    }
+}
+
+fn looks_card(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+    card(mut v, "looks", "Appearance", .Palette, look.lavender, { mut v => v.spacer("none", .Fixed(1.0), .Fixed(1.0)) }) { mut v =>
+        v.row("choices", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+            swatch(mut v, "pastel", "Pastel", ws.PASTEL, s.desk.appearance is .Pastel, look, .Appear(.Pastel))
+            if s.desk.theme is .Some(theme) { swatch(mut v, "omarchy", "Omarchy", theme, s.desk.appearance is .Omarchy, look, .Appear(.Omarchy)) }
+            else { v.spacer("empty", .Fill, .Fixed(1.0)) }
+        }
+        if s.desk.omarchy {
+            strip(mut v, "panel") { mut v =>
+                icon(mut v, "i", .PanelTop, 16.0, quiet())
+                label(mut v, "t", "Omarchy panel", 14.0, FACE_TEXT, white(0.95))
+                v.spacer("gap", .Fill, .Fixed(1.0))
+                if s.desk.panel { done_chip(mut v, "added", "Added", look.mint); v.spacer("end", .Fixed(4.0), .Fixed(1.0)) }
+                else { quiet_button(mut v, "add", "Add", .Some(.Plus), white(0.95), free, .AddPanel) }
+            }
+        }
+    }
+}
+
+/// A look as a small scene of glows in its own colours.
+fn swatch(mut v: ui.View<Msg>, key: str, name: str, colors: ws.Look, picked: bool, look: ws.Look, move msg: Msg) {
+    let face = v.style(ui.Style { radius: 30.0, bg: .Some(if picked { tone(look.mint, 0.02) } else { white(0.006) }), border_w: if picked { 1.5 } else { 1.0 }, border: .Some(if picked { tone(look.mint, 0.5) } else { white(0.022) }) })
+    v.stack(key, ui.Box { style: face, w: .Fill, h: .Fixed(134.0) }) { mut v =>
+        let hit = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero(), radius: 30.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.012)), pressed_bg: .Some(white(0.02)) })
+        v.button_box("hit", name, .Fill, .Fill, hit, move msg)
+        v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        let pad = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+        v.col("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+            v.decorative()
+            let scene = v.style(ui.Style { radius: 24.0, bg: .Some(tone(colors.ink, 1.0)), border_w: 1.0, border: .Some(white(0.03)), clip_children: true })
+            v.stack("scene", ui.Box { style: scene, w: .Fill, h: .Fixed(82.0) }) { mut v =>
+                let tones: [u32; 5] = [colors.mint, colors.lavender, colors.rose, colors.sky, colors.peach]
+                let names: [str; 5] = ["a", "b", "c", "d", "e"]
+                // One canvas each: a canvas holds 128 triangles and a glow takes 100.
+                for i in 0..5u64 {
+                    v.canvas_static(names[i], ui.Size { w: 184.0, h: 82.0 }) { mut c => glow(mut c, 13.0 + i.to_f32() * 35.0, if i % 2 == 0 { 8.0 } else { 57.0 }, 38.0, tones[i]) }
+                }
+            }
+            v.row("name", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                v.spacer("in", .Fixed(1.0), .Fixed(1.0))
+                label(mut v, "t", name, 14.0, FACE_MEDIUM, white(0.95))
+                v.spacer("gap", .Fill, .Fixed(1.0))
+                if picked { icon(mut v, "on", .Check, 15.0, tone(look.mint, 1.0)); v.spacer("end", .Fixed(4.0), .Fixed(1.0)) }
+            }
+        }
+    }
+}

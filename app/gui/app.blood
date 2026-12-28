@@ -10,7 +10,7 @@ pub enum Vital { Cpu, Memory, Gpu, Network }
 @derive(Copy, Eq, Show)
 pub enum Sheet { None, Power, Keys, Restart(ws.BootProfile) }
 
-@derive(Copy, Eq, Show)
+@derive(Eq)
 pub enum Msg {
     Go(Page)
     Pick(Vital)
@@ -20,6 +20,10 @@ pub enum Msg {
     Tick
     Launch, Console, Stop, ForceStop
     Owner(ws.BootProfile)
+    Ask(Option<ws.BootProfile>)
+    Change, SetUpLookingGlass, AddPanel
+    Size(u64), Appear(ws.Appearance)
+    Type(str), Erase, Paste, Typing(bool), SavePassword, Forget
     Done
 }
 
@@ -30,6 +34,16 @@ pub struct App {
     vital: Vital = .Cpu
     sheet: Sheet = .None
     pause: Pause = Pause {}
+    desk: ws.Desk = ws.Desk {}
+    saved: Option<bool> = .None
+    /// The password being typed; it leaves with the save and is never shown.
+    secret: str = ""
+    typing: bool = false
+    pasting: bool = false
+    /// The boot entry waiting for a second yes.
+    asking: Option<ws.BootProfile> = .None
+    /// The resolution picked in this window.
+    size: Option<u64> = .None
     busy: Option<str> = .None
     pending: Option<Msg> = .None
     step: u64 = 48
@@ -48,7 +62,7 @@ pub struct App {
 pub fn App.fixture(scenario: str) -> Option<App> {
     let status = ws.fixture_status(scenario)?
     let samples: Vec<ws.Sample> = if status.live() { ws.fixture_history() } else { [] }
-    .Some(App { status, samples: move samples, fixture: true })
+    .Some(App { status, samples: move samples, fixture: true, desk: ws.fixture_desk(), saved: .Some(scenario == "stopped") })
 }
 
 /// The real Windows, before the first answer from libvirt.
@@ -59,9 +73,39 @@ pub fn App.accept(mut s: App, live: ws.Live) {
     s.status = live.status.clone()
     s.samples = live.history.samples.clone()
     s.problem = live.problem.clone()
+    s.desk = live.desk.clone()
+    s.saved = live.saved
     s.waiting = false
     if !live.working { s.busy = .None }
     if !s.status.live() { s.sheet = .None }
+}
+
+/// Adds typed or pasted text to the password.
+pub fn App.type_in(mut s: App, text: str) {
+    let line = text.replace("\n", "").replace("\r", "")
+    if s.secret.len() + line.len() <= 256 { s.secret.push(line) }
+}
+
+/// The text without its last character, which can be several bytes.
+fn without_last(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let end = bytes.len()
+    while end > 0 {
+        end -= 1
+        if (bytes[end] & 0xc0u8) != 0x80u8 { break }
+    }
+    text[0..end].clone()
+}
+
+fn letters(text: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) { if (b & 0xc0u8) != 0x80u8 { n += 1 } }
+    n
+}
+
+test "erasing takes a whole character" {
+    assert without_last("aé") == "a" && without_last("a") == "" && without_last("") == ""
+    assert letters("aé😀") == 3
 }
 
 pub fn App.latest(s: App) -> ws.Sample {
@@ -72,19 +116,19 @@ fn vital_value(v: Vital, s: ws.Sample) -> Option<f32> {
     match v { .Cpu => s.cpu, .Memory => s.memory, .Gpu => s.gpu, .Network => s.down }
 }
 
-fn App.start(mut s: App, label: str, action: ws.Action, move after: Msg, mut cmds: ui.Cmds<Msg>) {
+fn App.start(mut s: App, label: str, move action: ws.Action, move after: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.busy is .Some(_) { return }
     s.problem = .None
     s.busy = .Some(label.clone())
     s.sheet = .None
-    if !s.fixture { s.asked = .Some(action); return }
+    if !s.fixture { s.asked = .Some(move action); return }
     s.pending = .Some(move after)
     cmds.after(std.time.millis(900), .Done)
 }
 
 pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
-        .Go(page) => { s.page = page; s.sheet = .None }
+        .Go(page) => { s.page = page; s.sheet = .None; s.asking = .None; s.secret = "" }
         .Pick(vital) => s.vital = vital
         .Open(sheet) => {
             s.sheet = if s.sheet == sheet { .None } else { sheet }
@@ -100,12 +144,15 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Done => {
             s.busy = .None
-            let after = s.pending
+            let after = s.pending.clone()
             s.pending = .None
             match after {
                 .Some(.Launch) => { s.status = ws.fixture_status("status") ?? s.status; s.samples = ws.fixture_history() }
                 .Some(.Stop) => { s.status = ws.fixture_status("stopped") ?? s.status; s.samples = [] }
                 .Some(.Owner(profile)) => s.status.boot_profile = .Some(profile)
+                .Some(.SavePassword) => s.saved = .Some(true)
+                .Some(.Forget) => s.saved = .Some(false)
+                .Some(.Appear(a)) => s.desk.appearance = a
                 _ => {}
             }
         }
@@ -113,6 +160,27 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Console => s.start("Opening", .Open, .Console, mut cmds)
         .Stop => s.start("Shutting down", .Stop, .Stop, mut cmds)
         .ForceStop => s.start("Stopping", .ForceStop, .Stop, mut cmds)
+        .Ask(profile) => s.asking = profile
+        .Change => s.problem = .Some("Changing the setup is not in the Blood app yet")
+        .Size(i) => {
+            let (_, w, h) = SIZES[i]
+            s.size = .Some(i)
+            s.start("Resizing", .Resolution(w, h), .Tick, mut cmds)
+        }
+        .SetUpLookingGlass => s.start("Setting up Looking Glass", .SetUpLookingGlass, .Tick, mut cmds)
+        .AddPanel => s.start("Adding to panel", .AddPanel, .Tick, mut cmds)
+        .Appear(a) => if a != s.desk.appearance { s.start("Saving", .Appear(a), .Appear(a), mut cmds) }
+        .Type(text) => s.type_in(text)
+        .Erase => s.secret = without_last(s.secret)
+        .Paste => s.pasting = true
+        .Typing(on) => s.typing = on
+        .SavePassword => {
+            if s.secret == "" || s.busy is .Some(_) { return }
+            let secret = s.secret.clone()
+            s.secret = ""
+            s.start("Saving", .SavePassword(secret), .SavePassword, mut cmds)
+        }
+        .Forget => s.start("Forgetting", .ForgetPassword, .Forget, mut cmds)
         .Owner(profile) => s.start("Restarting", .Restart(profile), .Owner(profile), mut cmds)
     }
 }
@@ -123,6 +191,6 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
     let ground = v.style(ui.Style { gradient: .Some(ui.Gradient { from: dark(0.46), to: dark(0.60), vertical: true }) })
     v.stack("window", ui.Box.fill()) { mut v =>
         v.rect("ground", ui.Box { style: ground, w: .Fill, h: .Fill })
-        draw_overview(s, w, h, mut v)
+        match s.page { .Overview => draw_overview(s, w, h, mut v), .Settings => draw_settings(s, w, mut v) }
     }
 }

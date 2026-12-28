@@ -12,6 +12,16 @@ pub fn output(program: str, args: [str]) -> std.sys.Output needs { std.sys.Proce
     try { std.sys.Process.run_status(command(program, args))? } catch { e => fail io_problem("Could not run $program", e) }
 }
 
+/// Like `output`, with `input` on standard input, out of the process list.
+pub fn output_with_input(program: str, args: [str], input: str) -> std.sys.Output needs { std.sys.Process } fails { Problem } {
+    try {
+        let child = std.sys.spawn_stdin(command(program, args))?
+        // A program that stops reading early still gets to say why.
+        let _ = try { child.write_all(std.bytes.of_str(input))? }
+        std.sys.PipeChild.close(move child)?
+    } catch { e => fail io_problem("Could not run $program", e) }
+}
+
 pub fn succeeded(out: std.sys.Output) -> bool { out.status == .Code { code: 0u8 } }
 
 /// Standard output of a program that must succeed; its error text becomes the failure.

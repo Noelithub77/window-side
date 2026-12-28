@@ -6,6 +6,8 @@ priv fn fonts(dir: str) -> ui.app.FontSet {
     set.add(16u8, "$dir/inter-regular.ttf")
     set.add(17u8, "$dir/inter-semibold.ttf")
     set.add(18u8, "$dir/inter-light.ttf")
+    set.add(19u8, "$dir/bricolage-semibold.ttf")
+    set.add(20u8, "$dir/inter-medium.ttf")
     set
 }
 
@@ -78,10 +80,16 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
     r.set_fonts(fonts(font_dir))
     let seen: u64 = 0
     while r.next(mut state, shell, draw, ws.gui.update) {
-        if state.asked is .Some(action) {
+        let wanted = state.asked.clone()
+        if move wanted is .Some(action) {
             state.asked = .None
             live.with_mutex { mut l => l.working = true }
-            let _ = asked.send(action)
+            let _ = asked.send(move action)
+        }
+        if state.pasting {
+            state.pasting = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => if w.clipboard_read() is .Some(text) { state.type_in(text) } }
+            r.invalidate(ui.app.MAIN)
         }
         live.with_mutex { mut l => if l.seen != seen { seen = l.seen; state.accept(l) } }
         if state.picture.is_none() && picture is .Some(_) {

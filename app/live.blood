@@ -9,12 +9,19 @@ pub struct Live {
     /// An action is running, or why the last one failed.
     working: bool = false
     problem: Option<str> = .None
+    desk: Desk = Desk {}
+    /// Whether the Windows password is in the keyring; `.None` when it cannot be asked.
+    saved: Option<bool> = .None
 }
 
 pub fn unconfigured() -> Status { Status { unavailable_reason: .Some("Windows is not configured") } }
 
 /// Reads the state every two seconds until `stop` is cancelled.
 pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.CancelToken) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    // The keyring may ask for its own password, so it is asked once here and after each change, never in the loop.
+    let desk = read_desk()
+    let saved = saved_for_config()
+    live.with_mutex { mut l => l.desk = desk.clone(); l.saved = saved; l.seen += 1 }
     loop {
         let status = read_status()
         let reading: Option<Snapshot> = .None
@@ -25,6 +32,11 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
         live.with_mutex { mut l => l.accept(status, reading, at) }
         if stop.wait_timeout(2_000_000_000) { return }
     }
+}
+
+fn saved_for_config() -> Option<bool> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let found = Config.find() catch { Problem { .. } => return .None }
+    match found { .Some(c) => password_saved(c.windows.user), .None => .None }
 }
 
 fn Live.accept(mut l: Live, status: Status, reading: Option<Snapshot>, at: f64) {
@@ -42,18 +54,26 @@ fn Live.accept(mut l: Live, status: Status, reading: Option<Snapshot>, at: f64) 
 }
 
 /// What a button asks for.
-@derive(Copy, Eq, Show)
-pub enum Action { Launch, Open, Stop, ForceStop, Restart(BootProfile) }
+/// Not showable, so a password can never end up in a printed action.
+pub enum Action {
+    Launch, Open, Stop, ForceStop, Restart(BootProfile)
+    Resolution(u64, u64), SetUpLookingGlass, AddPanel
+    SavePassword(str), ForgetPassword, Appear(Appearance)
+}
 
 /// Runs one action at a time until the channel closes.
 pub fn act(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     loop {
         let action = asked.recv() catch { std.sync.ChannelClosed {} => return }
-        let problem: Option<str> = try { perform(action)?; .None } catch { e => .Some(e.text) }
+        let problem: Option<str> = try { perform(move action)?; .None } catch { e => .Some(e.text) }
         if problem is .Some(text) { notify(.Critical, text) }
         let status = read_status()
+        let desk = read_desk()
+        let saved = saved_for_config()
         live.with_mutex { mut l =>
             l.status = status.clone()
+            l.desk = desk.clone()
+            l.saved = saved
             l.problem = problem.clone()
             l.working = false
             l.seen += 1
@@ -61,14 +81,21 @@ pub fn act(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Cha
     }
 }
 
-pub fn perform(action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    if action is .Appear(look) { save_appearance(look)?; return }
     let .Some(c) = Config.find()? else { fail problem("Windows is not configured") }
     let profile = boot_profile(c.gpu)
-    match action {
+    match move action {
         .Launch => launch(c, profile)?
         .Open => show_windows(c, profile)?
         .Stop => stop_windows(c.vm.name)?
         .ForceStop => force_stop_windows(c.vm.name)?
+        .Resolution(w, h) => { let _ = set_resolution(c.vm.name, w, h)? }
+        .SavePassword(secret) => save_password(c.windows.user, secret)?
+        .ForgetPassword => forget_password(c.windows.user)?
+        .SetUpLookingGlass => { let _ = install_looking_glass(c)? }
+        .AddPanel => fail problem("Adding the Omarchy panel is not in the Blood app yet. Use ws setup plugin.")
+        .Appear(_) => {}
         .Restart(_) => fail problem("Restarting into the other boot entry is not in the Blood app yet. Use ws reboot.")
     }
 }
@@ -85,6 +112,9 @@ fn launch(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.
             fail e
         }
     }
+    // A sign-in that fails leaves Windows running at its sign-in screen.
+    let signed = sign_in(c.vm.name, c.windows.user, 40) catch { Problem { .. } => .Refused }
+    if signed is .Refused { notify(.Normal, "Windows sign-in did not finish. Sign in from the console.") }
     show_windows(c, profile)?
     notify(.Normal, "Windows is running. Closing the viewer will not stop it.")
 }

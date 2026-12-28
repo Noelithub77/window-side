@@ -1,0 +1,13 @@
+/// The size of Windows' display when it is not on Looking Glass, which follows its window instead.
+namespace ws
+
+/// Applies and saves a resolution, and returns the one Windows reports afterwards.
+pub fn set_resolution(domain: str, width: u64, height: u64) -> (u64, u64) needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    if width < 640 || width > 7680 || height < 480 || height > 4320 { fail problem("Resolution must be within 640-7680 pixels wide and 480-4320 pixels high") }
+    if !is_on(domain) { fail problem("Start Windows first.") }
+    let script = install_script(domain, "set-display-resolution.ps1", DISPLAY_RESOLUTION_PS1)?
+    let run = "$$ErrorActionPreference='Stop'\ntry { & '$script' -Width $width -Height $height }\ncatch { [Console]::Error.WriteLine($$_.Exception.Message); exit 1 }"
+    let printed = powershell_ok(domain, run, "", 90)?
+    let report = std.json.Value.parse(printed.trim()) catch { std.json.Bad { .. } => fail problem("Windows sent an invalid resolution report") }
+    ((number(report, "width") ?? 0.0).to_u64(), (number(report, "height") ?? 0.0).to_u64())
+}

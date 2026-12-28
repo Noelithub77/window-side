@@ -24,6 +24,10 @@ pub fn fixture_status(scenario: str) -> Option<Status> {
     })
 }
 
+pub fn fixture_desk() -> Desk {
+    Desk { omarchy: true, theme: .Some(Look { mint: 0x7aa2f7u32, lavender: 0xbb9af7u32, rose: 0xf7768eu32, sky: 0x9ece6au32, peach: 0xe0af68u32, ink: 0x1a1b26u32 }) }
+}
+
 priv fn wave(t: f32, rate: f32, phase: f32) -> f32 { std.f32.sin(t * rate + phase) }
 
 pub fn fixture_sample(step: u64) -> Sample {

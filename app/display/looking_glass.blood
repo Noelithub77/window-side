@@ -103,3 +103,34 @@ pub fn show_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.Env
     if raise(viewer()) { return }
     if prepare_display(c.vm.name) { open_looking_glass(c, profile)? } else { open_console(c.vm.name)? }
 }
+
+/// The virtual display ships only in this preview build; the viewer is built from the same one.
+const TAG: str = "B7-829-cdba29f2"
+
+/// Downloads the signed virtual display once and installs it in running Windows.
+pub fn install_looking_glass(c: Config) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let domain = c.vm.name
+    if !is_on(domain) { fail problem("Start Windows before installing Looking Glass.") }
+    require("curl")?
+    require("bsdtar")?
+    let folder = "${cache_dir()}/looking-glass-$TAG"
+    std.sys.Fs.make_dir_all(folder) catch { e => fail io_problem("Could not create $folder", e) }
+    let installer = "$folder/looking-glass-idd-setup.exe"
+    if !(std.sys.Fs.exists(installer) ?? false) {
+        // The host refuses curl's own name.
+        let _ = text("curl", ["--fail", "--silent", "--show-error", "--location", "--max-time", "90", "-A", "Mozilla/5.0", "https://looking-glass.io/artifact/$TAG/idd", "-o", "$folder/idd.zip"]) catch {
+            e => fail e.because("Could not download the Looking Glass display driver")
+        }
+        let _ = text("bsdtar", ["-xf", "$folder/idd.zip", "-C", folder.clone(), "looking-glass-idd-setup.exe"])?
+    }
+    let _ = powershell_ok(domain, "New-Item -ItemType Directory -Force '$GUEST_DIR' | Out-Null", "", 15)?
+    let target = "$GUEST_DIR\\looking-glass-idd-$TAG-setup.exe"
+    let program = std.sys.Fs.read(installer) catch { e => fail io_problem("Could not read $installer", e) }
+    write_file(domain, target, program)?
+    let refresh = c.windows.refresh_hz.replace("'", "")
+    let report = powershell_ok(domain, LOOKING_GLASS_PS1, "-Installer '$target' -Refresh '$refresh'", 300)?
+    let _ = std.json.Value.parse(report.trim()) catch { std.json.Bad { .. } => fail problem("Looking Glass returned an invalid setup report") }
+    let _ = install_script(domain, "display-startup.ps1", DISPLAY_STARTUP_PS1)?
+    grant_viewer_access()
+    report.trim().clone()
+}

@@ -1,0 +1,96 @@
+/// Signs in to Windows by typing a password from the Linux keyring on the VM's virtual keyboard.
+/// `secret-tool` and `virsh` both take it on standard input, so it is never in the process list.
+namespace ws
+
+/// The keys for one character on a US layout, or `.None` when that keyboard cannot type it.
+fn keys_for(b: u8) -> Option<str> {
+    if b >= 'a' && b <= 'z' { return .Some("KEY_${std.text.from_utf8_lossy([b]).upper()}") }
+    if b >= 'A' && b <= 'Z' { return .Some("KEY_LEFTSHIFT KEY_${std.text.from_utf8_lossy([b])}") }
+    if b >= '0' && b <= '9' { return .Some("KEY_${b - '0'}") }
+    let plain: [(u8, str); 12] = [('`', "GRAVE"), ('-', "MINUS"), ('=', "EQUAL"), ('[', "LEFTBRACE"), (']', "RIGHTBRACE"), ('\\', "BACKSLASH"),
+        (';', "SEMICOLON"), ('\'', "APOSTROPHE"), (',', "COMMA"), ('.', "DOT"), ('/', "SLASH"), (' ', "SPACE")]
+    for (key, name) in plain { if key == b { return .Some("KEY_$name") } }
+    let shifted: [(u8, str); 21] = [('~', "GRAVE"), ('!', "1"), ('@', "2"), ('#', "3"), ('$', "4"), ('%', "5"), ('^', "6"), ('&', "7"),
+        ('*', "8"), ('(', "9"), (')', "0"), ('_', "MINUS"), ('+', "EQUAL"), ('{', "LEFTBRACE"), ('}', "RIGHTBRACE"),
+        ('|', "BACKSLASH"), (':', "SEMICOLON"), ('"', "APOSTROPHE"), ('<', "COMMA"), ('>', "DOT"), ('?', "SLASH")]
+    for (key, name) in shifted { if key == b { return .Some("KEY_LEFTSHIFT KEY_$name") } }
+    .None
+}
+
+/// The virsh commands that type `secret` and press Enter.
+fn typing_script(domain: str, secret: str) -> str fails { Problem } {
+    let out = ""
+    for b in std.bytes.of_str(secret) {
+        let .Some(keys) = keys_for(b) else { fail problem("The password has a character the virtual keyboard cannot type.") }
+        out.push("send-key $domain --codeset linux $keys\n")
+    }
+    "${out}send-key $domain --codeset linux KEY_ENTER\n"
+}
+
+fn keyring_words(user: str) -> Vec<str> { ["application", "window-side", "purpose", "console-login", "user", user.clone()] }
+
+fn keyring(verb: str, user: str, input: str) -> std.sys.Output needs { std.sys.Process } fails { Problem } {
+    let args: Vec<str> = [verb.clone()]
+    if verb == "store" { args.push("--label=window-side VM sign-in") }
+    for w in keyring_words(user) { args.push(w.clone()) }
+    let out = output_with_input("secret-tool", args, input) catch { e => fail e.because("The keyring needs secret-tool from libsecret") }
+    // A password that is not there is an empty answer; a locked or missing keyring explains itself.
+    if !succeeded(out) && out.stderr.trim() != "" { fail Problem { text: "The keyring did not answer: ${out.stderr.trim()}" } }
+    out
+}
+
+/// Whether a password is saved, or `.None` when the keyring cannot be asked.
+pub fn password_saved(user: str) -> Option<bool> needs { std.sys.Process } {
+    try { .Some(keyring("lookup", user, "")?.stdout != "") } catch { Problem { .. } => .None }
+}
+
+/// Saves a password once the virtual keyboard can type every character of it.
+pub fn save_password(user: str, secret: str) needs { std.sys.Process } fails { Problem } {
+    if secret == "" { fail problem("Enter the Windows password or PIN.") }
+    let _ = typing_script("check", secret)?
+    if !succeeded(keyring("store", user, secret)?) { fail problem("The keyring did not store the password") }
+}
+
+pub fn forget_password(user: str) needs { std.sys.Process } fails { Problem } { let _ = keyring("clear", user, "")? }
+
+/// `DOMAIN\user` at the console, or empty at the sign-in screen.
+fn signed_in_user(domain: str) -> str needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let user = powershell_ok(domain, "(Get-CimInstance Win32_ComputerSystem).UserName", "", 60) catch { e => fail e.because("The Windows guest agent did not answer") }
+    user.trim().clone()
+}
+
+@derive(Copy, Eq, Show)
+pub enum SignIn { Already, NoPassword, Typed, Refused }
+
+/// Types the password only when nobody is signed in and one is saved.
+pub fn sign_in(domain: str, user: str, seconds: u64) -> SignIn needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    if signed_in_user(domain)? != "" { return .Already }
+    let secret = keyring("lookup", user, "")?.stdout
+    if secret == "" { return .NoPassword }
+    let script = typing_script(domain, secret)?
+    // Ctrl lifts the lock screen without typing into the password field.
+    virsh_script("send-key $domain --codeset linux KEY_LEFTCTRL\n")?
+    std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return .Refused }
+    virsh_script(script) catch { e => fail e.because("The VM did not accept the virtual keystrokes") }
+    for _ in 0..seconds / 2 {
+        std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return .Refused }
+        if signed_in_user(domain)? != "" { return .Typed }
+    }
+    .Refused
+}
+
+/// virsh in batch mode, which keeps going after a failed command, so its errors are checked as well.
+fn virsh_script(script: str) needs { std.sys.Process } fails { Problem } {
+    let out = output_with_input("virsh", ["-q", "-c", URI], script)?
+    if !succeeded(out) || out.stderr.lower().contains("error") { fail problem("virsh rejected the command") }
+}
+
+test "keys follow the US layout" {
+    assert keys_for('a') == .Some("KEY_A") && keys_for('A') == .Some("KEY_LEFTSHIFT KEY_A") && keys_for('7') == .Some("KEY_7")
+    assert keys_for('$') == .Some("KEY_LEFTSHIFT KEY_4") && keys_for('?') == .Some("KEY_LEFTSHIFT KEY_SLASH") && keys_for(' ') == .Some("KEY_SPACE")
+}
+
+test "a password is typed whole or not at all" {
+    assert typing_script("vm", "Ab")? == "send-key vm --codeset linux KEY_LEFTSHIFT KEY_A\nsend-key vm --codeset linux KEY_B\nsend-key vm --codeset linux KEY_ENTER\n"
+    assert (try { let _ = typing_script("vm", "pässword")?; true } catch { _ => false }) == false
+}

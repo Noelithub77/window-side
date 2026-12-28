@@ -1,0 +1,111 @@
+/// Colours of the cards: the app's own pastels, or the running Omarchy theme's.
+namespace ws
+
+@derive(Copy, Eq, Show)
+pub enum Appearance { Pastel, Omarchy }
+
+/// Each colour as `0xrrggbb`.
+@derive(Copy, Eq, Show)
+pub struct Look { mint: u32, lavender: u32, rose: u32, sky: u32, peach: u32, ink: u32 }
+
+pub const PASTEL: Look = Look { mint: 0x85e8c6u32, lavender: 0xbcaef9u32, rose: 0xf2a3c1u32, sky: 0x91d1f3u32, peach: 0xf9c197u32, ink: 0x0b0b12u32 }
+
+fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "/" }
+
+/// Omarchy moved its current theme from `.config` to `.local/state`; both are in use.
+pub fn omarchy_look() -> Option<Look> needs { std.sys.Env, std.sys.Fs } {
+    for folder in [".local/state/omarchy", ".config/omarchy"] {
+        let text = std.sys.Fs.read_text("${home()}/$folder/current/theme/colors.toml") ?? ""
+        if theme_look(text) is .Some(look) { return .Some(look) }
+    }
+    .None
+}
+
+fn theme_look(toml: str) -> Option<Look> {
+    .Some(Look {
+        mint: theme_color(toml, ["accent"])?, ink: theme_color(toml, ["background"])?
+        // Omarchy 4 names its colours; older themes number them.
+        rose: theme_color(toml, ["red", "color1"])?, peach: theme_color(toml, ["yellow", "color3"])?
+        lavender: theme_color(toml, ["magenta", "purple", "color5"])?, sky: theme_color(toml, ["cyan", "color6"])?
+    })
+}
+
+/// `name = "#rrggbb"` as a number.
+fn theme_color(toml: str, names: [str]) -> Option<u32> {
+    for name in names { if one_color(toml, name) is .Some(n) { return .Some(n) } }
+    .None
+}
+
+fn one_color(toml: str, name: str) -> Option<u32> {
+    for line in toml.split("\n") {
+        let sides = line.split("=")
+        if sides.len() < 2 || sides[0].trim() != name { continue }
+        let hex = sides[1].split("\"")
+        if hex.len() < 2 || hex[1].len() != 7 || !hex[1].starts_with("#") { return .None }
+        let n: u32 = 0
+        for b in std.bytes.of_str(hex[1].lower()[1..7]) {
+            let digit: u8 = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }
+            n = n * 16u32 + digit.to_u32()
+        }
+        return .Some(n)
+    }
+    .None
+}
+
+fn preferences() -> str needs { std.sys.Env } { "${config_dir()}/preferences.json" }
+
+pub fn saved_appearance() -> Appearance needs { std.sys.Env, std.sys.Fs } {
+    let saved = std.json.Value.parse(std.sys.Fs.read_text(preferences()) ?? "") catch { std.json.Bad { .. } => return .Pastel }
+    if word(saved, "appearance") == "omarchy" { .Omarchy } else { .Pastel }
+}
+
+/// Keeps every other preference in the file.
+pub fn save_appearance(a: Appearance) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = preferences()
+    let old: std.json.Value = .Null
+    if std.sys.Fs.exists(path) ?? false {
+        let text = std.sys.Fs.read_text(path) catch { _ => fail Problem { text: "Could not read $path" } }
+        old = std.json.Value.parse(text) catch { e => fail Problem { text: "$path is invalid: ${e.format()}" } }
+    }
+    let name = match a { .Pastel => "pastel", .Omarchy => "omarchy" }
+    try { std.sys.Fs.make_dir_all(config_dir())?; std.sys.Fs.write_atomic(path, std.bytes.of_str(with_appearance(old, name)))? } catch { e => fail io_problem("Could not save $path", e) }
+}
+
+fn with_appearance(old: std.json.Value, name: str) -> str {
+    let out = "{\n  \"appearance\": \"$name\""
+    if old is .Object { keys, .. } {
+        for i in 0..old.len() {
+            let key = keys[i]
+            if key != "appearance" { out.push(",\n  ${std.json.encode(key)}: ${(field(old, key) ?? .Null).encode()}") }
+        }
+    }
+    "$out\n}\n"
+}
+
+/// Everything settings shows besides the VM itself.
+@derive(Eq, Show)
+pub struct Desk { appearance: Appearance = .Pastel, omarchy: bool = false, theme: Option<Look> = .None, panel: bool = false }
+
+pub fn read_desk() -> Desk needs { std.sys.Env, std.sys.Fs } {
+    let base = "${home()}/.config/omarchy"
+    let panel = true
+    for file in ["manifest.json", "Panel.qml", "Service.qml"] {
+        if !(std.sys.Fs.exists("$base/plugins/noel.window-side/$file") ?? false) { panel = false }
+    }
+    Desk { appearance: saved_appearance(), omarchy: std.sys.Fs.exists(base) ?? false, theme: omarchy_look(), panel }
+}
+
+pub fn Desk.look(d: Desk) -> Look { if d.appearance is .Omarchy { d.theme ?? PASTEL } else { PASTEL } }
+
+test "a theme without every colour is not half applied" {
+    let full = "accent = \"#7aa2f7\"\nbackground = \"#1a1b26\"\ncolor1 = \"#f7768e\"\ncolor3 = \"#e0af68\"\ncolor5 = \"#bb9af7\"\ncolor6 = \"#7DCFFF\"\n"
+    assert (match theme_look(full) { .Some(l) => l.sky, .None => 0u32 }) == 0x7dcfffu32
+    assert theme_look(full.replace("#e0af68", "#e0af6g")) is .None
+    assert theme_look(full.replace("color6", "color16")) is .None
+}
+
+test "saving the look keeps the other preferences" {
+    let saved = std.json.Value.parse(with_appearance(std.json.Value.parse("{\"appearance\": \"pastel\", \"seen\": {\"hint\": true}}")?, "omarchy"))?
+    assert word(saved, "appearance") == "omarchy"
+    assert yes(field(saved, "seen") ?? .Null, "hint")
+}

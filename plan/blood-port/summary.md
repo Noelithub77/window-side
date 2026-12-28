@@ -9,6 +9,8 @@ window-side is moving from Rust, Tauri and React to one Blood binary. The Rust a
 - **Main screen, "Melt":** the picture of Windows fades into the glass. Below it sit the title, the actions, four readings and one curve for the picked reading. [chosen]
 - **Windows off:** the last session's picture, out of focus, with the title and Launch. No "last open" line. The picture is saved only for this screen. [chosen]
 - **Power, "Full pause":** the picture blurs behind three large words. Arrows or Tab move, Enter or Space chooses, Escape closes, P opens. Force stop needs two presses in a row. [chosen]
+- **Settings, welcome, setup, first boot:** keep the original look: icon tiles, pastel colours, cards. Only the main screen and the full pause are new designs. [chosen]
+- **Graphics card owner:** a Linux/Windows switch in the settings Windows card, since the main screen has no place for it. It asks once more before restarting.
 
 ## Layout
 
@@ -20,16 +22,18 @@ window-side is moving from Rust, Tauri and React to one Blood binary. The Rust a
 
 ## Open
 
-- Settings, setup, first boot and welcome screens.
+- Welcome, setup and first boot screens, and what "Change" in settings opens.
 - Capturing the picture: libvirt for the normal display, the vendored Looking Glass viewer for the other. Neither is tried yet.
 - The window: tray, single instance, and the saved picture. Closing the window during a launch still finishes the launch.
-- Behind it: detection, setup, first boot, restart into the other boot entry, sign-in after a launch, SSH, copy, exec, updates, resolution, drivers, skills, agents, and most CLI commands.
+- Behind it: detection, setup, first boot, restart into the other boot entry, adding the Omarchy panel, SSH, copy, exec, updates, drivers, skills, agents, and most CLI commands.
 
 ## Ported
 
 - Config reading, `virsh`, guest agent, metrics, GPU checks, start, stop, force stop, monitors, desktop windows, SPICE console, Looking Glass opening.
 - CLI: `status`, `define`, `launch`, `console`, `stop`, `force-stop`.
-- `launch` does not sign in to Windows yet.
+- Settings: sign-in password, resolution, Looking Glass setup, appearance. A launch signs in to Windows afterwards.
+- The password goes through `secret-tool` (libsecret) under the same attributes as the Rust app, so a saved one carries over. Packaging must add it: `libsecret` on Arch and Fedora, `libsecret-tools` on Debian and Ubuntu.
+- Omarchy 4 moved its theme to `~/.local/state/omarchy/current` and names its colours. Both layouts are read. The Rust app reads only the old one, so its Omarchy look is missing there.
 - KDE and GNOME are reached through `busctl`, so no D-Bus library is needed. Only parsing is tested there.
 
 ## How it runs
