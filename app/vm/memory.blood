@@ -1,0 +1,87 @@
+/// How much memory Windows gets: what fits at the start, then more or less as Linux fills up.
+/// With the graphics card passed through, all of it is pinned and none can move.
+namespace ws
+
+/// Windows is never given less, and Linux always keeps `SPARE`.
+const LEAST: u64 = 4096
+const SPARE: u64 = 2048
+/// Only this much room is worth giving back, so the two sides do not trade the same memory back and forth.
+const PLENTY: u64 = 4608
+
+/// Memory Linux could hand out right now, in MiB.
+pub fn free_memory() -> Option<u64> needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text("/proc/meminfo")
+    kib_after(read?, "MemAvailable:")
+}
+
+/// The number after `name` in "name  123 kB" lines, in MiB.
+fn kib_after(listing: str, name: str) -> Option<u64> {
+    for line in listing.split("\n") {
+        if !line.starts_with(name) { continue }
+        for part in line.replace(name, "").split(" ") {
+            let kib: Option<u64> = try std.num.parse_u64(part.trim())
+            if kib is .Some(n) { return .Some(n / 1024) }
+        }
+    }
+    .None
+}
+
+/// Too little room to start Windows without pushing Linux into swap.
+pub fn memory_is_short(free: u64) -> bool { free < LEAST + SPARE }
+
+fn share_at_start(free: u64, limit: u64) -> u64 {
+    std.num.min<u64>(limit, std.num.max<u64>(LEAST, free.saturating_sub(SPARE) / 256 * 256))
+}
+
+/// The next share for a running Windows that has `now` and uses `used`, or `.None` to leave it.
+fn next_share(free: u64, now: u64, used: u64, limit: u64) -> Option<u64> {
+    if free < SPARE {
+        // What Windows uses stays, with room to breathe, or it would start swapping instead.
+        let least = std.num.min<u64>(now, std.num.max<u64>(LEAST, used + 1024))
+        let wanted = std.num.max<u64>(least, now.saturating_sub(SPARE + 1024 - free))
+        return if now - wanted >= 256 { .Some(wanted) } else { .None }
+    }
+    if free > PLENTY && now + 256 <= limit { return .Some(std.num.min<u64>(limit, now + std.num.min<u64>(1024, free - PLENTY + 256))) }
+    .None
+}
+
+/// What Windows may use at most and what it has now, in MiB.
+pub fn memory_share(domain: str) -> Option<(u64, u64)> needs { std.sys.Process } {
+    let info: Option<str> = try virsh(["dominfo", domain.clone()])
+    let listing = info?
+    .Some((kib_after(listing, "Max memory:")?, kib_after(listing, "Used memory:")?))
+}
+
+/// Sets the share the next start begins with.
+fn fit_before_start(c: Config) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let share = share_at_start(free_memory() ?? c.vm.memory_mib + SPARE, c.vm.memory_mib)
+    let _ = virsh(["setmem", c.vm.name.clone(), "${share}M", "--config"]) catch { e => fail e.because("Could not set the memory for Windows.") }
+}
+
+/// Moves memory between Linux and a running Windows when one side needs it. `used` is in MiB.
+pub fn balance_memory(domain: str, used: u64) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let .Some(free) = free_memory() else { return }
+    if free >= SPARE && free <= PLENTY { return }
+    let .Some((limit, now)) = memory_share(domain) else { return }
+    if next_share(free, now, used, limit) is .Some(share) { let _ = virsh(["setmem", domain.clone(), "${share}M", "--live"])? }
+}
+
+test "a start takes what fits and never less than Windows needs" {
+    assert share_at_start(20_000, 8192) == 8192
+    assert share_at_start(8440, 8192) == 6144
+    assert share_at_start(1000, 8192) == 4096
+    assert share_at_start(20_000, 3072) == 3072
+}
+
+test "Linux gets memory back only down to what Windows uses" {
+    assert next_share(1000, 8192, 3000, 8192) == .Some(6120)
+    assert next_share(1000, 8192, 7000, 8192) is .None
+    assert next_share(1000, 8192, 6500, 8192) == .Some(7524)
+    assert next_share(0, 4096, 1000, 8192) is .None
+    assert next_share(3000, 6144, 3000, 8192) is .None
+}
+
+test "Windows gets it back once there is plenty" {
+    assert next_share(9000, 6144, 3000, 8192) == .Some(7168)
+    assert next_share(9000, 8192, 3000, 8192) is .None
+}

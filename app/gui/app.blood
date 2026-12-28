@@ -18,7 +18,7 @@ pub enum Msg {
     Step(bool)
     Press(Word)
     Tick
-    Launch, GiveUp, Console, Stop, ForceStop
+    Launch, LaunchAnyway, NotNow, GiveUp, Console, Stop, ForceStop
     Owner(ws.BootProfile)
     Ask(Option<ws.BootProfile>)
     Change, SetUpLookingGlass, AddPanel
@@ -58,6 +58,10 @@ pub struct App {
     /// Windows is starting and can still be cancelled, and whether it just was.
     launching: bool = false
     give_up: bool = false
+    force: bool = false
+    /// Memory Linux has left, and whether a start was held back because of it.
+    free: Option<u64> = .None
+    short: bool = false
     pending: Option<Msg> = .None
     step: u64 = 48
     /// Synthetic data: nothing here reaches the host.
@@ -127,16 +131,17 @@ pub fn App.accept(mut s: App, mut live: ws.Live) {
     s.problem = live.problem.clone()
     s.desk = live.desk.clone()
     s.saved = live.saved
+    s.free = live.free
     s.waiting = false
     if live.offer is .Some(offer) { s.wizard.accept_offer(offer); live.offer = .None }
     if live.shot is .Some(_) { s.shot = std.mem.take(mut live.shot); s.fresh = true }
     if live.draft is .Some(d) { s.wizard.draft = .Some(d.clone()); live.draft = .None }
     if live.stage is .Some(stage) {
-        s.launching = !live.given_up
-        s.busy = .Some(if live.given_up { "Cancelling" } else { stage.clone() })
+        s.launching = true
+        s.busy = .Some(stage.clone())
     }
     if !live.working { s.busy = .None; s.launching = false; s.wizard.looking = false; s.settled() }
-    if !s.status.live() { s.sheet = .None }
+    if s.status.live() { s.short = false } else { s.sheet = .None }
 }
 
 /// Sends the pictures of Windows to the window, reusing their places.
@@ -253,7 +258,11 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.picture = ui.ImageId.none(); s.asleep = ui.ImageId.none(); s.fresh = true } else { cmds.quit() }
         .Quit => cmds.quit()
         .BusReady => s.bus_ready = true
-        .Launch => if s.busy is .None { s.start("Starting", .Launch, .Launch, mut cmds); s.launching = true }
+        .Launch => {
+            if s.busy is .None && s.free is .Some(free) && ws.memory_is_short(free) { s.short = true } else { cmds.send(.LaunchAnyway) }
+        }
+        .NotNow => s.short = false
+        .LaunchAnyway => if s.busy is .None { s.short = false; s.start("Starting", .Launch, .Launch, mut cmds); s.launching = true }
         .GiveUp => {
             if !s.launching { return }
             s.launching = false
@@ -261,8 +270,15 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.fixture { s.pending = .None } else { s.give_up = true }
         }
         .Console => s.start("Opening", .Open, .Console, mut cmds)
-        .Stop => s.start("Shutting down", .Stop, .Stop, mut cmds)
-        .ForceStop => s.start("Stopping", .ForceStop, .Stop, mut cmds)
+        .Stop => if s.launching { s.sheet = .None; cmds.send(.GiveUp) } else { s.start("Shutting down", .Stop, .Stop, mut cmds) }
+        .ForceStop => if s.busy is .Some(_) && !s.fixture {
+            // Whatever is under way ends first by losing Windows.
+            s.sheet = .None
+            s.launching = false
+            s.busy = .Some("Stopping")
+            s.give_up = true
+            s.force = true
+        } else { s.start("Stopping", .ForceStop, .Stop, mut cmds) }
         .Ask(profile) => s.asking = profile
         .Change => s.wizard = Wizard { open: true }
         .Begin => { s.wizard.open = true; s.wizard.over = .None; s.sheet = .None }

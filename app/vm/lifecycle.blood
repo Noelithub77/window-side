@@ -62,6 +62,7 @@ pub fn setup_domain(c: Config, profile: Option<BootProfile>) needs { std.sys.Env
     let path = domain_file()
     let current = std.sys.Fs.read_text(path) catch { _ => fail problem("Could not read the libvirt domain configuration.") }
     let upgraded = current.replace("<listen type=\"none\"/>", "<listen type=\"socket\" socket=\"$SPICE_SOCKET\"/>")
+        .replace("<memballoon model=\"virtio\"/>", "<memballoon model=\"virtio\" freePageReporting=\"on\"/>")
     if upgraded != current {
         std.sys.Fs.write_atomic(path, std.bytes.of_str(upgraded)) catch { e => fail io_problem("Could not update the libvirt domain configuration", e) }
     }
@@ -143,7 +144,10 @@ pub fn start_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.En
         let ready = try { succeeded(output(c.hooks.before_start[0], c.hooks.before_start[1..c.hooks.before_start.len()])?) } catch { Problem { .. } => false }
         if !ready { fail problem("The Windows disk is unavailable. Check its status before starting Windows.") }
     }
+    if free_memory() is .Some(free) && memory_is_short(free) { notify(.Critical, "Only ${free / 1024} GB of memory is free, so Linux and Windows may both be slow.") }
     setup_domain(c, profile)?
+    // A passed-through card pins all of the memory, so there it stays whole.
+    if profile != .Some(.Gpu) { fit_before_start(c)? }
     unmount_windows_disk(c)?
     if profile == .Some(.Gpu) {
         attach_gpu(c)?

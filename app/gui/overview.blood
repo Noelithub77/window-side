@@ -35,7 +35,7 @@ fn draw_title(s: App, mut v: ui.View<Msg>) {
             }
         }
         icon_button(mut v, "settings", "Settings", .SlidersHorizontal, .Go(.Settings))
-        if live && s.busy is .None {
+        if live {
             icon_button(mut v, "power", "Power", .Power, .Open(.Power))
             v.key(.Char { ch: 112 }, ui.Mods {}, .Open(.Power))
         }
@@ -45,7 +45,8 @@ fn draw_title(s: App, mut v: ui.View<Msg>) {
         } else if live {
             primary(mut v, "open", "Open", s.busy is .Some(_), .Console)
         } else {
-            primary(mut v, "launch", "Launch", s.busy is .Some(_) || s.waiting, .Launch)
+            if s.short { quiet_button(mut v, "not-now", "Not now", .None, white(0.86), true, .NotNow) }
+            primary(mut v, "launch", if s.short { "Launch anyway" } else { "Launch" }, s.busy is .Some(_) || s.waiting, if s.short { .LaunchAnyway } else { .Launch })
         }
     }
 }
@@ -54,6 +55,7 @@ fn draw_title(s: App, mut v: ui.View<Msg>) {
 fn state_line(s: App) -> str {
     if s.busy is .Some(text) { return text.clone() }
     if s.waiting { return "" }
+    if s.short && s.free is .Some(free) { return "Only ${free / 1024} GB of memory is free. Close something first, or both will be slow." }
     if s.problem is .Some(what) { return what.clone() }
     if s.status.storage_error is .Some(what) { return what.clone() }
     if s.status.unavailable_reason is .Some(why) { return why.clone() }

@@ -47,6 +47,17 @@ pub fn Picture.smaller(p: Picture, cell: u64) -> Picture {
     Picture { w, h, rgba: move rgba }
 }
 
+/// A black screen, or a sign-out screen with only a few words on it: nothing worth showing or keeping.
+pub fn Picture.blank(p: Picture) -> bool {
+    let small = p.smaller(std.num.max<u64>(1, p.w / ASLEEP_W))
+    let counts: [u64; 32] = [0; 32]
+    let n = small.w * small.h
+    for i in 0..n { counts[(small.rgba[i * 4].to_u64() + small.rgba[i * 4 + 1].to_u64() * 2 + small.rgba[i * 4 + 2].to_u64()) / 32] += 1 }
+    let most: u64 = 0
+    for c in counts { most = std.num.max<u64>(most, c) }
+    most * 100 >= n * 96
+}
+
 /// A small, soft, darker copy: stretched back to full size it reads as the picture out of focus.
 fn Picture.asleep(p: Picture) -> Picture {
     let out = p.smaller(std.num.max<u64>(1, p.w / ASLEEP_W))
@@ -91,7 +102,8 @@ pub fn Picture.remember(p: Picture) needs { std.sys.Env, std.sys.Fs } fails { st
 
 pub fn recall_picture() -> Option<Picture> needs { std.sys.Env, std.sys.Fs } {
     let data: Option<std.Vec<u8>> = try std.sys.Fs.read(last_session())
-    Picture.decode(data?)
+    let found = Picture.decode(data?)?
+    if found.blank() { .None } else { .Some(move found) }
 }
 
 const ASLEEP_W: u64 = 160
@@ -108,6 +120,14 @@ fn Picture.soften(mut p: Picture) {
         } }
         p.rgba[(y * p.w + x) * 4 + c] = (sum / 9).to_u8()
     } } }
+}
+
+test "a sign-out screen is blank, a desktop is not" {
+    let p = Picture { w: 20, h: 10, rgba: [] }
+    for i in 0..200u64 { let c = if i < 6 { 255u8 } else { 0u8 }; for _ in 0..4u64 { p.rgba.push(c) } }
+    assert p.blank()
+    for i in 0..60u64 { p.rgba[i * 4 + 1] = 200u8 }
+    assert !p.blank()
 }
 
 test "a picture whose size disagrees with its header is refused" {

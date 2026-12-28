@@ -12,6 +12,8 @@ pub struct Live {
     stage: Option<str> = .None
     given_up: bool = false
     problem: Option<str> = .None
+    /// Memory Linux could still give away, in MiB.
+    free: Option<u64> = .None
     desk: Desk = Desk {}
     /// The window is open, so readings from inside Windows are worth asking for.
     watched: bool = true
@@ -46,6 +48,10 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
         if watched && status.vm is .Some(vm) && status.state is .Running {
             reading = try { .Some(read_guest(vm.name)?) } catch { Problem { .. } => .None }
         }
+        // What Windows uses is only known from inside, so its share moves only on a fresh reading.
+        if reading is .Some(r) && status.vm is .Some(vm) && status.boot_profile != .Some(.Gpu) {
+            balance_memory(vm.name, (r.memory_used_bytes / 1048576.0).to_u64()) catch { e => std.sys.Stdio.eprintln("window-side: ${e.text}") }
+        }
         // Every sixth second is often enough for a picture nobody works in.
         if watched && (turn % 3 == 0 || turn % 5 == 0) && status.vm is .Some(vm) && status.state is .Running {
             if windows_picture(vm.name, status.looking_glass) is .Some(p) {
@@ -61,7 +67,8 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
         turn += 1
         if !status.live() && newest is .Some(p) { keep(p); newest = .None }
         let at = std.sys.Clock.now().to_f64() / 1e9
-        live.with_mutex { mut l => l.accept(status, reading, at) }
+        let free = free_memory()
+        live.with_mutex { mut l => l.free = free; l.accept(status, reading, at) }
         if stop.wait_timeout(2_000_000_000) {
             if newest is .Some(p) { keep(p) }
             return
@@ -155,7 +162,7 @@ pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     match move action {
         .Open => show_windows(c, profile)?
         .Stop => stop_windows(c.vm.name)?
-        .ForceStop => force_stop_windows(c.vm.name)?
+        .ForceStop => force_everything(c)?
         .Resolution(w, h) => { let _ = set_resolution(c.vm.name, w, h)? }
         .SavePassword(secret) => save_password(c.windows.user, secret)?
         .ForgetPassword => forget_password(c.windows.user)?
@@ -182,9 +189,10 @@ fn given_up(live: view std.sync.Shared<std.sync.Mutex<Live>>) -> bool { live.wit
 /// Says how far the start has come; false once it was cancelled.
 fn reach(live: view std.sync.Shared<std.sync.Mutex<Live>>, stage: str) -> bool {
     live.with_mutex { mut l =>
+        if l.given_up { return false }
         l.stage = .Some(stage.clone())
         l.seen += 1
-        !l.given_up
+        true
     }
 }
 
@@ -205,6 +213,22 @@ fn start_and_show(live: view std.sync.Shared<std.sync.Mutex<Live>>, c: Config, p
     sign_in_after_start(c)
     if !reach(live, "Opening") { return }
     show_windows(c, profile)?
+}
+
+/// Stops everything at once from its own task, since the action it interrupts may be waiting on Windows.
+pub fn force_all(asked: std.sync.Channel<bool>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let _ = asked.recv() catch { std.sync.ChannelClosed {} => return }
+        let found = Config.find() catch { Problem { .. } => continue }
+        if found is .Some(c) { force_everything(c) catch { e => notify(.Critical, e.text) } }
+    }
+}
+
+/// Windows and the viewers that show it.
+fn force_everything(c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    force_stop_windows(c.vm.name)?
+    close(viewer())
+    close(console_window(c.vm.name))
 }
 
 /// A sign-in that fails leaves Windows running at its sign-in screen.

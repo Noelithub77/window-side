@@ -37,6 +37,11 @@ pub fn read_guest(domain: str) -> Snapshot needs { std.sys.Process, std.tasks.Ta
     if run.code != 0 { fail Problem { text: run.stderr.trim() } }
     let snapshot = std.json.decode<Snapshot>(run.stdout.trim()) catch { std.json.Bad { .. } => fail problem("Windows returned invalid usage") }
     if !snapshot.valid() { fail problem("Windows returned impossible usage") }
+    // Memory lent back to Linux counts as used inside Windows, though nothing there uses it.
+    if memory_share(domain) is .Some(pair) {
+        let lent = pair.0.saturating_sub(pair.1).to_f64() * 1048576.0
+        if lent < snapshot.memory_used_bytes { snapshot.memory_used_bytes -= lent; snapshot.memory_total_bytes -= lent }
+    }
     snapshot
 }
 

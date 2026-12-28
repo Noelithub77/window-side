@@ -94,7 +94,7 @@
     <tpm model="tpm-crb">
       <backend type="emulator" version="2.0"/>
     </tpm>
-    <memballoon model="virtio"/>
+    <memballoon model="virtio" freePageReporting="on"/>
     <rng model="virtio">
       <backend model="random">/dev/urandom</backend>
     </rng>

@@ -22,7 +22,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 
 ## Open
 
-- Setup from the live window has never been tried for real. Starting, showing the desktop picture, opening Looking Glass and shutting down have.
+- Starting, opening Looking Glass and shutting down work on the real Windows. Never tried there: its picture on the main screen, moving memory while it runs, and setup from the live window.
 - Screen readers: the window describes its controls, but the build leaves out the D-Bus bridge that would announce them.
 
 ## Ported
@@ -38,6 +38,9 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 
 ## How it runs
 
+- `app/vm/memory.blood` decides how much memory Windows gets: at the start what fits (4 GB up to the setting, leaving Linux 2 GB), then less when Linux has under 2 GB left and more when it has plenty. It only moves on a fresh reading, so never below what Windows uses. With the graphics card passed through it cannot move.
+- Force stop has its own task, so it works while a start or shutdown is waiting.
+- Black and nearly empty screens are never kept as the last picture.
 - A start says how far it is and can be cancelled, which asks Windows to shut down cleanly. One lock lets the app, tray and panel open Windows one at a time.
 - Each reading starts PowerShell inside Windows, so none are taken while Windows starts or stops, and only every ten seconds while another window is in use.
 - The picture of Windows is taken every six seconds while the window is open: the newest frame in Looking Glass's shared memory (`app/display/frame.blood`), or a libvirt screenshot. Updating the viewer may move that memory layout, so its version numbers are checked.

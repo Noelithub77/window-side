@@ -1,10 +1,12 @@
 /// The SPICE console, for first boot and whenever Looking Glass cannot show Windows.
 namespace ws
 
+fn console_window(domain: str) -> Target { Target { program: "virt-viewer", classes: ["window-side", "virt-viewer"], name: .Some(domain.clone()) } }
+
 pub fn open_console(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
     require("virt-viewer")?
     if !is_on(domain) { fail problem("Windows is not running.") }
-    let target = Target { program: "virt-viewer", classes: ["window-side", "virt-viewer"], name: .Some(domain.clone()) }
+    let target = console_window(domain)
     if raise(target) { return }
     close(target)
     // Shift+F12 reliably releases virt-viewer's pointer grab on Wayland.

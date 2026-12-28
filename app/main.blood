@@ -48,7 +48,11 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
     defer close_bus(move bus)
     if fixture is .Some(scenario) {
         return match move ws.gui.App.fixture(scenario) {
-            .Some(app) => window(move app, live, asked, bus, mut link)
+            .Some(app) => {
+                let force = std.sync.Channel.unbounded<bool>()
+                defer force.release()
+                window(move app, live, asked, force, bus, mut link)
+            }
             .None => { std.sys.Stdio.eprintln("window-side: Unknown GUI fixture: $scenario"); 1 }
         }
     }
@@ -64,7 +68,12 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
         let stop = std.tasks.scope_token()
         let watcher = fork { let mine = live.share(); defer mine.release_mutex(); watch(mine, stop) }
         let actor = fork { let mine = live.share(); defer mine.release_mutex(); act(mine, asked) }
-        let code = window(ws.gui.App.live(configured, first), live, asked, bus, mut link)
+        let force = std.sync.Channel.unbounded<bool>()
+        defer force.release()
+        let breaker = fork { force_all(force) }
+        let code = window(ws.gui.App.live(configured, first), live, asked, force, bus, mut link)
+        force.close()
+        breaker.join_ok()
         // Quitting mid-launch still finishes the launch; only the watching stops at once.
         asked.close()
         actor.join_ok()
@@ -87,7 +96,7 @@ priv fn font_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
 }
 
 /// Runs the window, and the tray icon while the window is closed.
-priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>, bus: Option<std.os.Fd>, mut link: Link) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, ui.WindowHost } {
+priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>, force: std.sync.Channel<bool>, bus: Option<std.os.Fd>, mut link: Link) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, ws.gui.Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -107,7 +116,11 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
         }
         if state.give_up {
             state.give_up = false
-            live.with_mutex { mut l => if l.working { l.given_up = true } }
+            live.with_mutex { mut l => if l.working { l.given_up = true; l.stage = .None } }
+        }
+        if state.force {
+            state.force = false
+            let _ = force.send(true)
         }
         if state.pasting {
             state.pasting = false

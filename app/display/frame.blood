@@ -8,7 +8,9 @@ const PICTURE_W: u64 = 1280
 fn cell_for(w: u64) -> u64 { (w + PICTURE_W - 1) / PICTURE_W }
 
 pub fn windows_picture(domain: str, looking_glass: bool) -> Option<Picture> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if looking_glass { try { newest_frame()? } catch { std.sys.IoError { .. } => .None } } else { screenshot(domain) }
+    let found = if looking_glass { try { newest_frame()? } catch { std.sys.IoError { .. } => .None } } else { screenshot(domain) }
+    let p = move found?
+    if p.blank() { .None } else { .Some(move p) }
 }
 
 /// What libvirt sees on the virtual display.
