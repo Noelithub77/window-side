@@ -32,8 +32,9 @@ pub fn Snapshot.valid(s: Snapshot) -> bool {
         && counts(s.uptime_seconds) && counts(s.process_count) && s.booted_at != ""
 }
 
-pub fn read_guest(domain: str) -> Snapshot needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
-    let run = powershell(domain, METRICS_PS1, "", 12)?
+/// `gpu` says Windows has the graphics card, so its load is worth asking for.
+fn read_guest(domain: str, gpu: bool) -> Snapshot needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let run = powershell(domain, METRICS_PS1, if gpu { "-Gpu" } else { "" }, 12)?
     if run.code != 0 { fail Problem { text: run.stderr.trim() } }
     let snapshot = std.json.decode<Snapshot>(run.stdout.trim()) catch { std.json.Bad { .. } => fail problem("Windows returned invalid usage") }
     if !snapshot.valid() { fail problem("Windows returned impossible usage") }

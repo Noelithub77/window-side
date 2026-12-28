@@ -52,6 +52,8 @@ fn run(a: Asked) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys
     else if name == "metrics" { return print_metrics(c, profile)? }
     else if name == "define" { setup_domain(c, profile)? }
     else if name == "start" {
+        let start = hold_start()?
+        defer start.release()
         start_windows(c, profile)?
         wait_for_agent(domain, || false)?
         sign_in_after_start(c)

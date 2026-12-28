@@ -82,7 +82,7 @@ Item {
       root.status = String(data.status || "unknown")
       root.metricsAvailable = data.available === true
       root.sampledAt = Number(data.sampledAt || 0)
-      root.metricsError = root.running && !root.metricsAvailable ? "Windows statistics unavailable" : ""
+      root.metricsError = root.running && !root.metricsAvailable && data.starting !== true ? "Windows statistics unavailable" : ""
       root.cpuPercent = root.percentValue(data.cpu)
       root.memoryPercent = root.percentValue(data.memoryPercent)
       root.memoryUsage = String(data.memory || "—")

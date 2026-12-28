@@ -10,10 +10,16 @@ if ((Get-CimInstance Win32_ComputerSystem).Manufacturer -ne 'QEMU') {
 # The guest agent runs in session 0; display scaling belongs to the signed-in user.
 if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
   if (-not $PSCommandPath) { throw 'Copy this script into Windows and execute its file path.' }
-  $users = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object {
-    $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner
-    if ($owner.ReturnValue -eq 0) { "$($owner.Domain)\$($owner.User)" }
-  } | Select-Object -Unique)
+  # Right after a sign-in the desktop may still be on its way.
+  $desktopBy = [DateTime]::UtcNow.AddSeconds(15)
+  do {
+    $users = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" | ForEach-Object {
+      $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner
+      if ($owner.ReturnValue -eq 0) { "$($owner.Domain)\$($owner.User)" }
+    } | Select-Object -Unique)
+    if ($users.Count -gt 0) { break }
+    Start-Sleep -Seconds 1
+  } while ([DateTime]::UtcNow -lt $desktopBy)
   if ($users.Count -ne 1) { throw 'Exactly one signed-in Windows desktop is required.' }
   $taskName = 'window-side-scale-' + [Guid]::NewGuid().ToString('N')
   $resultFile = Join-Path $PSScriptRoot ($taskName + '.json')

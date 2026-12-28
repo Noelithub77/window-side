@@ -6,24 +6,12 @@ $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens
 if ($errors.Count) { throw ($errors | Out-String) }
 $helper = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Read-OptionalMetric' }, $true)
 . ([scriptblock]::Create($helper.Extent.Text))
-$value = Read-OptionalMetric { @{value=42} } -TimeoutMilliseconds 3000
-if ($value.value -ne 42) { throw 'Successful optional query lost its result' }
-$directory = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
-New-Item -ItemType Directory $directory | Out-Null
-try {
-  $pidFile = Join-Path $directory 'worker-pid'
-  $query = [scriptblock]::Create("[IO.File]::WriteAllText('$pidFile', [string]`$PID); Start-Sleep -Seconds 30")
-  $watch = [Diagnostics.Stopwatch]::StartNew()
-  $value = Read-OptionalMetric $query -TimeoutMilliseconds 2000
-  if ($null -ne $value -or $watch.Elapsed.TotalSeconds -gt 6) { throw 'Optional query did not time out' }
-  if (-not (Test-Path $pidFile)) { throw 'Timeout fixture never started' }
-  $worker = [int](Get-Content $pidFile)
-  if (Get-Process -Id $worker -ErrorAction SilentlyContinue) { throw 'Timed-out worker survived' }
-} finally { Remove-Item $directory -Recurse -Force }
+if ((Read-OptionalMetric { @{value=42} }).value -ne 42) { throw 'Successful optional query lost its result' }
+if ($null -ne (Read-OptionalMetric { throw 'provider missing' })) { throw 'A failed optional query was not left out' }
 # Exercise the real collector with an unavailable optional provider.
 $collector = $source.Remove($helper.Extent.StartOffset, $helper.Extent.EndOffset - $helper.Extent.StartOffset)
 $sample = & {
-  function Read-OptionalMetric { param($Query, $TimeoutMilliseconds) $null }
+  function Read-OptionalMetric { param($Query) $null }
   function Get-CimInstance {
     param($ClassName, $Filter, $OperationTimeoutSec)
     if ($ClassName -eq 'Win32_OperatingSystem') {
@@ -67,4 +55,4 @@ if ($software.disabled -notcontains 'Red Hat VirtIO GPU DOD controller') { throw
 if ($software.enabled -notcontains 'Looking Glass IDD') { throw 'Looking Glass did not restart for the software renderer' }
 if ($software.refresh -ne '60') { throw 'Software rendering kept the host refresh rate' }
 Remove-Variable wsDisplay -Scope Global
-@{optionalSuccess=$true;timeoutCleanup=$true;partialMetrics=$true;disconnectedDisplayRecovery=$true;softwareDisplay=$true}|ConvertTo-Json -Compress
+@{optionalSuccess=$true;optionalFailure=$true;partialMetrics=$true;disconnectedDisplayRecovery=$true;softwareDisplay=$true}|ConvertTo-Json -Compress

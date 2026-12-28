@@ -55,8 +55,20 @@ pub fn forget_password(user: str) needs { std.sys.Process } fails { Problem } { 
 
 /// `DOMAIN\user` at the console, or empty at the sign-in screen.
 fn signed_in_user(domain: str) -> str needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    // The agent can list users itself. One too old for that leaves it to PowerShell, which is far slower.
+    let listed: Option<std.json.Value> = try agent(domain, "{\"execute\":\"guest-get-users\"}", 10)
+    if listed is .Some(users) { return first_user(users) }
     let user = powershell_ok(domain, "(Get-CimInstance Win32_ComputerSystem).UserName", "", 60) catch { e => fail e.because("The Windows guest agent did not answer") }
     user.trim().clone()
+}
+
+fn first_user(listed: std.json.Value) -> str {
+    for u in items(listed) {
+        let name = word(u, "user")
+        let place = word(u, "domain")
+        if name != "" { return if place == "" { name } else { "$place\\$name" } }
+    }
+    ""
 }
 
 @derive(Eq, Show)
@@ -73,8 +85,8 @@ pub fn sign_in(domain: str, user: str, seconds: u64) -> SignIn needs { std.sys.P
     virsh_script("send-key $domain --codeset linux KEY_LEFTCTRL\n")?
     std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return .Refused }
     virsh_script(script) catch { e => fail e.because("The VM did not accept the virtual keystrokes") }
-    for _ in 0..seconds / 2 {
-        std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return .Refused }
+    for _ in 0..seconds {
+        std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled {} => return .Refused }
         let user = signed_in_user(domain)?
         if user != "" { return .Typed(user) }
     }
@@ -90,6 +102,11 @@ fn virsh_script(script: str) needs { std.sys.Process } fails { Problem } {
 test "keys follow the US layout" {
     assert keys_for('a') == .Some("KEY_A") && keys_for('A') == .Some("KEY_LEFTSHIFT KEY_A") && keys_for('7') == .Some("KEY_7")
     assert keys_for('$') == .Some("KEY_LEFTSHIFT KEY_4") && keys_for('?') == .Some("KEY_LEFTSHIFT KEY_SLASH") && keys_for(' ') == .Some("KEY_SPACE")
+}
+
+test "the sign-in screen is not taken for a user" {
+    assert first_user(std.json.Value.parse("[{\"user\":\"noel\",\"domain\":\"PC\",\"login-time\":1.5}]")?) == "PC\\noel"
+    assert first_user(std.json.Value.parse("[]")?) == "" && first_user(.Null) == ""
 }
 
 test "a password is typed whole or not at all" {

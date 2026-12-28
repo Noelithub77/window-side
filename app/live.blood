@@ -40,13 +40,16 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
     let newest: Option<Picture> = .None
     let turn: u64 = 0
     let stopping = false
+    let sampled: f64 = 0.0
     loop {
         let status = read_progress()
         let reading: Option<Snapshot> = .None
         // A Windows that is starting or stopping is busy enough without questions.
-        let watched = live.with_mutex { mut l => l.watched && !l.working && (l.near || turn % 5 == 0) }
-        if watched && status.vm is .Some(vm) && status.state is .Running {
-            reading = try { .Some(read_guest(vm.name)?) } catch { Problem { .. } => .None }
+        let (watched, near) = live.with_mutex { mut l => (l.watched && !l.working && (l.near || turn % 5 == 0), l.near) }
+        if watched && status.vm is .Some(vm) && status.state is .Running && !start_underway() {
+            reading = shared_reading(vm.name, status.boot_profile == .Some(.Gpu), if near { 2.0 } else { 10.0 })
+            // The panel may have asked since; the same reading twice would draw a flat line.
+            if reading is .Some(r) { if r.sampled_at == sampled { reading = .None } else { sampled = r.sampled_at } }
         }
         // What Windows uses is only known from inside, so its share moves only on a fresh reading.
         if reading is .Some(r) && status.vm is .Some(vm) && status.boot_profile != .Some(.Gpu) {
@@ -66,9 +69,8 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
         if !given_up { stopping = false }
         turn += 1
         if !status.live() && newest is .Some(p) { keep(p); newest = .None }
-        let at = std.sys.Clock.now().to_f64() / 1e9
         let free = free_memory()
-        live.with_mutex { mut l => l.free = free; l.accept(status, reading, at) }
+        live.with_mutex { mut l => l.free = free; l.accept(status, reading, sampled) }
         if stop.wait_timeout(2_000_000_000) {
             if newest is .Some(p) { keep(p) }
             return
@@ -198,6 +200,8 @@ fn reach(live: view std.sync.Shared<std.sync.Mutex<Live>>, stage: str) -> bool {
 
 fn start_and_show(live: view std.sync.Shared<std.sync.Mutex<Live>>, c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
     if !reach(live, "Starting") { return }
+    let start = hold_start()?
+    defer start.release()
     // Without a viewer the card would leave Linux and there would be nothing to see.
     if profile == .Some(.Gpu) { let _ = viewer_program()? } else { require("virt-viewer")? }
     start_windows(c, profile)?

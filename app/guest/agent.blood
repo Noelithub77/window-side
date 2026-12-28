@@ -59,8 +59,10 @@ fn send_chunks(domain: str, handle: i64, data: [u8]) needs { std.sys.Process } f
 
 /// Copies a bundled script into Windows so it can relaunch itself in the user's session.
 pub fn install_script(domain: str, name: str, source: str) -> str needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
-    let _ = powershell_ok(domain, "New-Item -ItemType Directory -Force '$GUEST_DIR' | Out-Null", "", 15) catch { e => fail e.because("Could not prepare the Windows operator directory") }
     let target = "$GUEST_DIR\\$name"
+    // The folder is almost always there, and making it costs Windows a PowerShell start.
+    if (try write_file(domain, target, std.bytes.of_str(source))) is .Ok(_) { return target }
+    let _ = powershell_ok(domain, "New-Item -ItemType Directory -Force '$GUEST_DIR' | Out-Null", "", 15) catch { e => fail e.because("Could not prepare the Windows operator directory") }
     write_file(domain, target, std.bytes.of_str(source))?
     target
 }

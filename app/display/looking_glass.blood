@@ -77,7 +77,7 @@ fn match_scale(domain: str) needs { std.sys.Env, std.sys.Process, std.tasks.Task
     std.tasks.sleep(std.time.seconds(3)) catch { std.tasks.Cancelled {} => return }
     let percent = windows_scale()
     let script = install_script(domain, "set-display-scale.ps1", DISPLAY_SCALE_PS1) catch { Problem { .. } => return }
-    let _ = powershell_ok(domain, "& '$script' -Percent $percent", "", 45) catch { Problem { .. } => return }
+    let _ = powershell_ok(domain, "& '$script' -Percent $percent", "", 60) catch { Problem { .. } => return }
 }
 
 /// Moves Windows onto the display this host can show; true when that is Looking Glass.

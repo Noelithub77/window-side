@@ -27,16 +27,24 @@ fn hook_ready(command: Vec<str>) -> Option<bool> needs { std.sys.Process } {
     field(doc, "ready")?.as_bool()
 }
 
-/// A fresh reading, or the last one while it is younger than ten seconds.
-fn recent_reading(domain: str, cache: str) -> Option<Snapshot> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
-    let asked = std.num.parse_f64(std.sys.Env.var("WS_METRICS_CACHE_SECONDS") ?? "") ?? 10.0
-    let keep = if asked >= 2.0 { asked } else { 10.0 }
+fn metrics_folder() -> str needs { std.sys.Env } { "${runtime_dir()}/window-side-metrics" }
+
+/// One reading for the app and the panel, since each costs Windows a PowerShell start: the last one while
+/// it is younger than `keep` seconds, else a fresh one. Whoever comes second waits for the first.
+pub fn shared_reading(domain: str, gpu: bool, keep: f64) -> Option<Snapshot> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let folder = metrics_folder()
+    let cache = "$folder/guest.json"
+    let lock = try {
+        if !exists("$folder/lock") { save_private("$folder/lock", "")? }
+        std.sys.Fs.lock_path("$folder/lock") catch { e => fail io_problem("Could not lock the metrics cache", e) }
+    } catch { e => { std.sys.Stdio.eprintln("window-side: ${e.text}"); return .None } }
+    defer lock.release()
     let kept: Option<Snapshot> = try { .Some(std.json.decode<Snapshot>(std.sys.Fs.read_text(cache) ?? "")?) } catch { std.json.Bad { .. } => .None }
     if kept is .Some(s) {
         let age = epoch_seconds() - s.sampled_at
         if s.valid() && age >= 0.0 && age < keep { return .Some(s.clone()) }
     }
-    let fresh = read_guest(domain) catch {
+    let fresh = read_guest(domain, gpu) catch {
         e => {
             std.sys.Stdio.eprintln("window-side: Windows statistics unavailable: ${e.text}")
             forget(cache)
@@ -60,10 +68,10 @@ fn updates_json(saved: std.json.Value, guest: Option<Snapshot>, now: f64) -> str
 }
 
 /// Readings from inside Windows appear only while it runs; a stopped Windows never shows old numbers.
-fn metrics_json(state: str, profile: Option<BootProfile>, reading: Option<Snapshot>, saved: std.json.Value, storage: str, now: f64) -> str {
+fn metrics_json(state: str, starting: bool, profile: Option<BootProfile>, reading: Option<Snapshot>, saved: std.json.Value, storage: str, now: f64) -> str {
     let guest: Option<Snapshot> = if state == "running" { reading.clone() } else { .None }
     let updates = updates_json(saved, guest, now)
-    let head = "\"status\":${std.json.encode(state)},\"bootProfile\":\"${profile_name(profile)}\",\"backend\":\"libvirt\",\"updates\":$updates,\"storage\":$storage"
+    let head = "\"status\":${std.json.encode(state)},\"starting\":$starting,\"bootProfile\":\"${profile_name(profile)}\",\"backend\":\"libvirt\",\"updates\":$updates,\"storage\":$storage"
     let .Some(g) = guest else { return compact_sorted("{$head,\"available\":false,\"source\":null,\"cpu\":null,\"memory\":\"—\",\"memoryPercent\":null,\"network\":\"—\",\"pids\":null,\"uptimeSeconds\":null,\"sampledAt\":null}") }
     let network = match (g.network_received_bytes, g.network_sent_bytes) { (.Some(down), .Some(up)) => "↓ ${bytes_label(down)}\n↑ ${bytes_label(up)}", _ => "—" }
     let age = if now > g.sampled_at { now - g.sampled_at } else { 0.0 }
@@ -74,26 +82,26 @@ fn metrics_json(state: str, profile: Option<BootProfile>, reading: Option<Snapsh
 
 /// Exits 1 only when libvirt cannot be asked.
 fn print_metrics(c: Config, profile: Option<BootProfile>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
-    let folder = "${runtime_dir()}/window-side-metrics"
-    let cache = "$folder/guest.json"
-    if !exists("$folder/lock") { save_private("$folder/lock", "")? }
-    let lock = std.sys.Fs.lock_path("$folder/lock") catch { e => fail io_problem("Could not lock the metrics cache", e) }
-    defer lock.release()
+    let asked = std.num.parse_f64(std.sys.Env.var("WS_METRICS_CACHE_SECONDS") ?? "") ?? 10.0
     let found = raw_state(c.vm.name)
     let state = if found == "" { "unknown" } else { found }
-    let reading: Option<Snapshot> = if state == "running" { recent_reading(c.vm.name, cache) } else { forget(cache); .None }
+    // A Windows that is still starting is busy enough without questions.
+    let starting = state == "running" && start_underway()
+    let reading: Option<Snapshot> = if starting { .None }
+        else if state == "running" { shared_reading(c.vm.name, profile == .Some(.Gpu), if asked >= 2.0 { asked } else { 10.0 }) }
+        else { forget("${metrics_folder()}/guest.json"); .None }
     let saved = std.json.Value.parse(read_trimmed(updates_file())) catch { std.json.Bad { .. } => .Null }
-    print(metrics_json(state, profile, reading, saved, storage_json(c), epoch_seconds()))?
+    print(metrics_json(state, starting, profile, reading, saved, storage_json(c), epoch_seconds()))?
     if state == "unknown" { 1 } else { 0 }
 }
 
 test "the panel gets readings while Windows runs and none after" {
     let g = Snapshot { cpu_percent: 12.5, gpu_percent: .Some(40.0), memory_total_bytes: 8589934592.0, memory_used_bytes: 2147483648.0, uptime_seconds: 60.0, booted_at: "b", network_received_bytes: .Some(2048.0), network_sent_bytes: .Some(1024.0), process_count: 120.0, reboot_required: .Some(false), sampled_at: 1000.0 }
     let saved = std.json.Value.parse("{\"bootedAt\":\"b\",\"checkedAt\":900,\"pending\":[\"KB1\"]}")?
-    let on = std.json.Value.parse(metrics_json("running", .Some(.Gpu), .Some(g.clone()), saved, "{}", 1030.0))?
+    let on = std.json.Value.parse(metrics_json("running", false, .Some(.Gpu), .Some(g.clone()), saved, "{}", 1030.0))?
     assert word(on, "memory") == "2.0 GiB / 8.0 GiB" && word(on, "network") == "↓ 2.0 KiB\n↑ 1.0 KiB" && word(on, "bootProfile") == "gpu"
     assert number(on, "uptimeSeconds") == .Some(90.0) && number(on, "memoryPercent") == .Some(25.0) && number(on, "gpuPercent") == .Some(40.0) && number(on, "pids") == .Some(120.0)
     assert number(field(on, "updates") ?? .Null, "pending") == .Some(1.0)
-    let off = std.json.Value.parse(metrics_json("shut off", .Some(.Normal), .Some(g), saved, "{}", 1030.0))?
+    let off = std.json.Value.parse(metrics_json("shut off", false, .Some(.Normal), .Some(g), saved, "{}", 1030.0))?
     assert word(off, "memory") == "—" && number(off, "cpu") is .None && !yes(off, "available")
 }

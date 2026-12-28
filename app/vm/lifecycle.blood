@@ -130,6 +130,19 @@ fn attach_gpu(c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fail
     }
 }
 
+/// Held from power-on until Windows is signed in and shown. Shared, so the app and the panel can both be starting it.
+pub fn hold_start() -> std.sys.Fs.Lock needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let state = state_dir()
+    std.sys.Fs.make_dir_all(state) catch { e => fail io_problem("Could not create $state", e) }
+    std.sys.Fs.lock_path("$state/start.lock", .Shared) catch { e => fail io_problem("Could not mark the start", e) }
+}
+
+/// Whether anyone is starting Windows right now. A crashed start lets go by itself.
+pub fn start_underway() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let found = std.sys.Fs.try_lock_path("${state_dir()}/start.lock") catch { std.sys.IoError { .. } => return false }
+    match move found { .Some(lock) => { lock.release(); false }, .None => true }
+}
+
 /// Starts Windows without a viewer; returns once QEMU is running.
 pub fn start_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     for program in ["findmnt", "lsblk", "udisksctl"] { require(program)? }
