@@ -1,0 +1,109 @@
+/// Finds graphics cards that can be handed to Windows: separate, not driving the host's screen, isolated.
+namespace ws
+
+/// Why a card cannot be passed through.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Blocker {
+    /// Linux draws its own screen with it.
+    HostDisplay
+    /// IOMMU is off; setup turns it on and the card is checked again after a restart.
+    IommuOff
+    /// Other devices share its IOMMU group and would have to go with it.
+    SharedGroup
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FoundGpu {
+    address: str
+    name: str
+    /// `vendor:device` of every function vfio-pci must claim, graphics first.
+    ids: Vec<str>
+    audio_address: Option<str>
+    driver: Option<str>
+    /// `.None` when it is ready.
+    blocker: Option<Blocker>
+}
+
+fn device_id(address: str) -> str needs { std.sys.Fs } {
+    let at = pci_device(address)
+    "${read_trimmed("$at/vendor").replace("0x", "")}:${read_trimmed("$at/device").replace("0x", "")}"
+}
+
+fn device_class(address: str) -> str needs { std.sys.Fs } { read_trimmed("${pci_device(address)}/class") }
+
+/// lspci prints `slot "class" "vendor" "device" ...`.
+fn device_name(address: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !has_command("lspci") { return .None }
+    let line = text("lspci", ["-mm", "-s", address.clone()]) catch { Problem { .. } => return .None }
+    let fields: Vec<str> = []
+    for f in line.split("\"") { if f.trim() != "" { fields.push(f.clone()) } }
+    if fields.len() < 4 { return .None }
+    .Some("${fields[2].replace(" Corporation", "")} ${fields[3]}")
+}
+
+pub fn iommu_on() -> bool needs { std.sys.Fs } { names_in("/sys/kernel/iommu_groups").len() > 0 }
+
+pub fn find_gpus() -> Vec<FoundGpu> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let found: Vec<FoundGpu> = []
+    for g in scan_gpus() { found.push(FoundGpu { name: device_name(g.address) ?? g.name.clone(), ..g.clone() }) }
+    found
+}
+
+fn scan_gpus() -> Vec<FoundGpu> needs { std.sys.Fs } {
+    let iommu = iommu_on()
+    let all = names_in("/sys/bus/pci/devices")
+    let found: Vec<FoundGpu> = []
+    for address in all { if device_class(address).starts_with("0x03") { found.push(inspect_gpu(address, all, iommu)) } }
+    found
+}
+
+fn inspect_gpu(address: str, all: Vec<str>, iommu: bool) -> FoundGpu needs { std.sys.Fs } {
+    let at = pci_device(address)
+    // Functions of one card share everything before the final `.function`.
+    let slot = address.split(".")[0].clone()
+    let ids: Vec<str> = [device_id(address)]
+    let siblings: Vec<str> = []
+    let audio_address: Option<str> = .None
+    for name in all {
+        if !name.starts_with("$slot.") { continue }
+        siblings.push(name.clone())
+        if name != address { ids.push(device_id(name)) }
+        if audio_address is .None && device_class(name).starts_with("0x0403") { audio_address = .Some(name.clone()) }
+    }
+    // PCIe bridges may share the group; vfio leaves them to the host.
+    let isolated = true
+    for member in names_in("$at/iommu_group/devices") { if !holds(siblings, member) && !device_class(member).starts_with("0x0604") { isolated = false } }
+    let blocker: Option<Blocker> = if read_trimmed("$at/boot_vga") == "1" { .Some(.HostDisplay) } else if !iommu { .Some(.IommuOff) } else if !isolated { .Some(.SharedGroup) } else { .None }
+    FoundGpu { address: address.clone(), name: device_id(address), ids, audio_address, driver: pci_driver(address), blocker }
+}
+
+fn fake_device(address: str, class: str, vendor: str, product: str, group: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = pci_device(address)
+    std.sys.Fs.make_dir_all("$at/iommu_group/devices")?
+    std.sys.write_text("$at/class", "$class\n")?
+    std.sys.write_text("$at/vendor", "$vendor\n")?
+    std.sys.write_text("$at/device", "$product\n")?
+    for member in group { std.sys.write_text("$at/iommu_group/devices/$member", "")? }
+}
+
+test "a laptop's separate card is ready while the built-in one drives the screen" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/sys/kernel/iommu_groups/0")?
+        let card = ["0000:00:01.0", "0000:01:00.0", "0000:01:00.1"]
+        fake_device("0000:00:02.0", "0x030000", "0x8086", "0xa7a8", ["0000:00:02.0"])?
+        std.sys.write_text("/sys/bus/pci/devices/0000:00:02.0/boot_vga", "1\n")?
+        fake_device("0000:00:01.0", "0x060400", "0x8086", "0xa70d", card)?
+        fake_device("0000:01:00.0", "0x030000", "0x10de", "0x28a0", card)?
+        fake_device("0000:01:00.1", "0x040300", "0x10de", "0x22be", card)?
+        fake_device("0000:02:00.0", "0x030000", "0x1002", "0x73df", ["0000:02:00.0", "0000:03:00.0"])?
+        fake_device("0000:03:00.0", "0x020000", "0x8086", "0x1533", [])?
+        let found = scan_gpus()
+        assert found.len() == 3
+        assert found[0].blocker == .Some(.HostDisplay)
+        assert found[1].blocker is .None && found[1].audio_address == .Some("0000:01:00.1")
+        assert found[1].ids.len() == 2 && found[1].ids[0] == "10de:28a0" && found[1].ids[1] == "10de:22be"
+        assert found[2].blocker == .Some(.SharedGroup)
+    }
+}

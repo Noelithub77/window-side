@@ -1,0 +1,44 @@
+/// Small text helpers for reading the output of other programs.
+namespace ws
+
+/// What follows `prefix`, when `s` starts with it.
+pub fn after(s: str, prefix: str) -> Option<str> { if s.starts_with(prefix) { .Some(s[prefix.len()..s.len()].clone()) } else { .None } }
+
+/// The rest of the first line that starts with `prefix`.
+pub fn line_after(text: str, prefix: str) -> Option<str> {
+    for line in std.text.lines(text) { if after(line, prefix) is .Some(rest) { return .Some(rest.clone()) } }
+    .None
+}
+
+pub fn words(s: str) -> Vec<str> { std.text.split_whitespace(s) }
+
+pub fn holds(list: [str], one: str) -> bool {
+    for item in list { if item == one { return true } }
+    false
+}
+
+/// Letters, digits and `extra`, and at least one of them.
+pub fn only(s: str, extra: str) -> bool {
+    if s == "" { return false }
+    for b in std.bytes.of_str(s) {
+        if (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { continue }
+        let allowed = false
+        for e in std.bytes.of_str(extra) { if e == b { allowed = true } }
+        if !allowed { return false }
+    }
+    true
+}
+
+/// The file's text without surrounding space, or empty when it cannot be read.
+pub fn read_trimmed(path: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(path) ?? "").trim().clone() }
+
+/// Names in a folder, sorted; empty when it cannot be read.
+pub fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return out }
+    for e in entries { out.push(e.name.clone()) }
+    out.sort()
+    out
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }

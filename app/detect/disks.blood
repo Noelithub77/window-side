@@ -1,0 +1,118 @@
+/// Finds Windows installs and decides whether the VM can take their whole drive.
+namespace ws
+
+const ESP_TYPE: str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+const BASIC_DATA_TYPE: str = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"
+const LINUX_FILESYSTEMS: [str; 11] = ["ext2", "ext3", "ext4", "btrfs", "xfs", "f2fs", "bcachefs", "crypto_LUKS", "swap", "LVM2_member", "zfs_member"]
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Esp { path: str, part_uuid: str, mounts: Vec<str> }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct WindowsInstall {
+    disk: str
+    disk_model: str
+    /// Stable `/dev/disk/by-id` name for the whole drive.
+    disk_id: Option<str>
+    disk_guid: str
+    disk_size: u64
+    partition: str
+    size: u64
+    /// Filesystem UUID, checked before every start.
+    filesystem_uuid: str
+    /// GPT partition GUID, which Windows' boot configuration refers to.
+    part_uuid: str
+    bitlocker: bool
+    esp: Option<Esp>
+    mounts: Vec<str>
+    /// The drive also holds Linux, so only the partition can be given to the VM.
+    shares_linux: bool
+    mode: DiskMode
+}
+
+fn children(device: std.json.Value) -> Vec<std.json.Value> { items(field(device, "children") ?? .Null) }
+fn size_of_device(device: std.json.Value) -> u64 { (field(device, "size") ?? .Null).as_u64() ?? 0 }
+
+fn mounts_of(device: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in items(field(device, "mountpoints") ?? .Null) { if m.as_str() is .Some(path) { out.push(path.clone()) } }
+    out
+}
+
+/// Whether this device, or anything stacked on it such as LUKS or LVM, belongs to Linux.
+fn holds_linux(device: std.json.Value) -> bool {
+    if holds(LINUX_FILESYSTEMS, word(device, "fstype")) { return true }
+    for m in mounts_of(device) { if m == "/" || m == "[SWAP]" { return true } }
+    for child in children(device) { if holds_linux(child) { return true } }
+    false
+}
+
+pub fn find_windows() -> Vec<WindowsInstall> needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let printed = text("lsblk", ["-J", "-b", "-o", "NAME,PATH,TYPE,SIZE,MODEL,PTUUID,PARTTYPE,PARTUUID,FSTYPE,UUID,MOUNTPOINTS"])?
+    let tree = std.json.Value.parse(printed) catch { std.json.Bad { .. } => fail problem("lsblk returned unexpected JSON") }
+    let found = windows_in(tree)
+    let named: Vec<WindowsInstall> = []
+    for w in found { named.push(WindowsInstall { disk_id: stable_id(w.disk), ..w.clone() }) }
+    named
+}
+
+/// The installs in lsblk's tree, largest first: the system partition is normally bigger than data or recovery volumes.
+fn windows_in(tree: std.json.Value) -> Vec<WindowsInstall> {
+    let found: Vec<WindowsInstall> = []
+    for disk in items(field(tree, "blockdevices") ?? .Null) {
+        if word(disk, "type") != "disk" { continue }
+        let esp: Option<Esp> = .None
+        let shares_linux = false
+        for part in children(disk) {
+            if esp is .None && word(part, "parttype") == ESP_TYPE { esp = .Some(Esp { path: word(part, "path"), part_uuid: word(part, "partuuid"), mounts: mounts_of(part) }) }
+            if holds_linux(part) { shares_linux = true }
+        }
+        for part in children(disk) {
+            let fs = word(part, "fstype")
+            if word(part, "parttype") != BASIC_DATA_TYPE || !(fs == "ntfs" || fs == "BitLocker") { continue }
+            found.push(WindowsInstall {
+                disk: word(disk, "path"), disk_model: word(disk, "model").trim(), disk_id: .None, disk_guid: word(disk, "ptuuid"), disk_size: size_of_device(disk)
+                partition: word(part, "path"), size: size_of_device(part), filesystem_uuid: word(part, "uuid"), part_uuid: word(part, "partuuid")
+                bitlocker: fs == "BitLocker", esp: esp.clone(), mounts: mounts_of(part), shares_linux, mode: if shares_linux { .Partition } else { .Whole }
+            })
+        }
+    }
+    found.sort_by_key() { w => 0xffffffffffffffffu64 - w.size }
+    found
+}
+
+/// Prefers identifiers that survive controller and slot changes.
+fn stable_id(device: str) -> Option<str> needs { std.sys.Fs } {
+    let target = std.sys.Fs.resolve(device) catch { std.sys.IoError { .. } => return .None }
+    let ours: Vec<str> = []
+    for name in names_in("/dev/disk/by-id") {
+        let real = std.sys.Fs.resolve("/dev/disk/by-id/$name") catch { std.sys.IoError { .. } => continue }
+        if real == target { ours.push(name.clone()) }
+    }
+    for prefix in ["nvme-eui.", "wwn-", "nvme-", "ata-", "scsi-", ""] {
+        for name in ours { if name.starts_with(prefix) { return .Some(name.clone()) } }
+    }
+    .None
+}
+
+const SAMPLE_DISKS: str = r#"{"blockdevices":[
+  {"path":"/dev/nvme1n1","type":"disk","size":512,"model":"WD","ptuuid":"d1","children":[
+    {"path":"/dev/nvme1n1p1","type":"part","size":2,"parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"e1","fstype":"vfat","uuid":"B1","mountpoints":["/boot"]},
+    {"path":"/dev/nvme1n1p2","type":"part","size":300,"parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","partuuid":"l1","fstype":null,"uuid":"L","mountpoints":[null],"children":[
+      {"path":"/dev/mapper/root","type":"crypt","size":300,"fstype":"btrfs","uuid":"R","mountpoints":["/"]}]},
+    {"path":"/dev/nvme1n1p3","type":"part","size":200,"parttype":"ebd0a0a2-b9e5-4433-87c0-68b6b72699c7","partuuid":"w1","fstype":"BitLocker","uuid":"W1","mountpoints":[null]}]},
+  {"path":"/dev/nvme0n1","type":"disk","size":1000,"model":"CT1000P3PSSD8  ","ptuuid":"d0","children":[
+    {"path":"/dev/nvme0n1p3","type":"part","size":900,"parttype":"ebd0a0a2-b9e5-4433-87c0-68b6b72699c7","partuuid":"w0","fstype":"ntfs","uuid":"E07E","mountpoints":["/mnt/c"]},
+    {"path":"/dev/nvme0n1p4","type":"part","size":1,"parttype":"de94bba4-06d1-4d40-a16a-bfd50179d6ac","partuuid":"r0","fstype":"ntfs","uuid":"R0","mountpoints":[null]}]}]}"#
+
+test "Windows gets a whole drive only when Linux is not on it" {
+    let found = windows_in(std.json.Value.parse(SAMPLE_DISKS)?)
+    // The recovery partition is not an install.
+    assert found.len() == 2
+    assert found[0].partition == "/dev/nvme0n1p3" && found[0].mode is .Whole && found[0].disk_model == "CT1000P3PSSD8"
+    // Linux is only visible one level down, inside the encrypted volume.
+    assert found[1].mode is .Partition && found[1].bitlocker
+    assert (match found[1].esp { .Some(e) => e.part_uuid.clone(), .None => "" }) == "e1"
+}

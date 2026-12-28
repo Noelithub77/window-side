@@ -1,0 +1,169 @@
+/// Finds the running boot entry without changing anything. When it is unreadable or ambiguous, GPU setup is off.
+namespace ws
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Loader { Limine, Grub, SystemdBoot }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Initramfs { Mkinitcpio, Tools, Dracut }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RunningBoot { loader: Loader, initramfs: Initramfs, kernel: str, source: str, entry: str, contents: str }
+
+/// A file or entry name that cannot be an option or a path.
+pub fn safe_name(s: str) -> bool { only(s, "-_.") && !s.starts_with("-") && !s.starts_with("_") && !s.starts_with(".") }
+
+/// The folder and file name of an entry in one of the known boot folders.
+pub fn bls_file(path: str) -> Option<(str, str)> {
+    for root in ["/boot", "/boot/efi", "/efi"] {
+        let folder = "$root/loader/entries"
+        if after(path, "$folder/") is .Some(name) && name.ends_with(".conf") && safe_name(name[0..name.len() - 5]) { return .Some((folder, name.clone())) }
+    }
+    .None
+}
+
+pub fn bls_value(entry: str, key: str) -> Option<str> {
+    for line in std.text.lines(entry) {
+        let parts = words(line)
+        if parts.len() >= 2 && parts[0] == key { return .Some(line.trim()[key.len()..line.trim().len()].trim().clone()) }
+    }
+    .None
+}
+
+/// A signed image may ignore options, so only a separate kernel and initrd can get a twin.
+fn editable_bls(entry: str) -> bool {
+    let linux = bls_value(entry, "linux") ?? ""
+    bls_value(entry, "efi") is .None && linux.starts_with("/") && !linux.ends_with(".efi") && bls_value(entry, "initrd") is .Some(_)
+        && (match bls_value(entry, "options") { .Some(o) => !o.contains("$$"), .None => false })
+}
+
+pub fn running_bls(entry: str, release: str) -> bool {
+    editable_bls(entry) && ((bls_value(entry, "linux") ?? "").ends_with("/vmlinuz-$release") || bls_value(entry, "version") == .Some(release.clone()))
+}
+
+/// The firmware names the chosen systemd-boot entry, so its version may be missing but never wrong.
+pub fn selected_bls(entry: str, release: str) -> bool { editable_bls(entry) && (bls_value(entry, "version") ?? release.clone()) == release }
+
+/// The running kernel's generated menu body, with its search, modules and initrds.
+fn grub_entry(config: str, release: str) -> Option<str> {
+    let body: Vec<str> = []
+    let active = false
+    let found = false
+    for line in std.text.lines(config) {
+        if line.trim().starts_with("menuentry ") { active = true; found = false; body = []; continue }
+        if !active { continue }
+        if line.trim() == "}" {
+            if found { return .Some(std.text.join(body, "\n")) }
+            active = false
+            continue
+        }
+        // Nested shell blocks need a real parser; refuse rather than copy part of an entry.
+        if line.trim_end().ends_with("{") { active = false }
+        let parts = words(line)
+        if parts.len() >= 2 && (parts[0] == "linux" || parts[0] == "linuxefi") && parts[1].ends_with("/vmlinuz-$release") { found = true }
+        body.push(line.clone())
+    }
+    .None
+}
+
+fn find_initramfs() -> Option<Initramfs> needs { std.sys.Env, std.sys.Fs } {
+    let found: Vec<Initramfs> = []
+    if has_command("update-initramfs") && has_command("mkinitramfs") { found.push(.Tools) }
+    if has_command("dracut") { found.push(.Dracut) }
+    if has_command("mkinitcpio") { found.push(.Mkinitcpio) }
+    if found.len() == 1 { .Some(found[0]) } else { .None }
+}
+
+/// The entry systemd-boot started, from its firmware variable: four bytes of flags, then UTF-16.
+fn selected_systemd() -> Option<str> needs { std.sys.Fs } {
+    for name in names_in("/sys/firmware/efi/efivars") {
+        if !name.starts_with("LoaderEntrySelected-") { continue }
+        let bytes = std.sys.Fs.read("/sys/firmware/efi/efivars/$name") catch { std.sys.IoError { .. } => return .None }
+        let units: Vec<u16> = []
+        let i: u64 = 4
+        while i + 1 < bytes.len() {
+            let unit = bytes[i].to_u16() | (bytes[i + 1].to_u16() << 8)
+            if unit == 0u16 { break }
+            units.push(unit)
+            i += 2
+        }
+        let entry = std.utf16.utf16_to_utf8_lossy(units)
+        return if entry.ends_with(".conf") && safe_name(entry) { .Some(entry) } else { .None }
+    }
+    .None
+}
+
+pub fn find_boot() -> Option<RunningBoot> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let release = read_trimmed("/proc/sys/kernel/osrelease")
+    if !safe_name(release) { return .None }
+    if has_command("limine-entry-tool") && has_command("limine-mkinitcpio") && exists("/etc/default/limine") {
+        let owner = text("pacman", ["-Qoq", "/usr/lib/modules/$release/vmlinuz"]) catch { Problem { .. } => return .None }
+        if !safe_name(owner.trim()) { return .None }
+        return .Some(RunningBoot { loader: .Limine, initramfs: .Mkinitcpio, kernel: owner.trim(), source: "/etc/default/limine", entry: "", contents: "" })
+    }
+    let initramfs = find_initramfs()?
+    if selected_systemd() is .Some(selected) { return if has_command("bootctl") { systemd_boot(selected, release, initramfs) } else { .None } }
+    if initramfs is .Dracut && has_command("grubby") && has_command("grub2-reboot") { return fedora_boot(release) }
+    if initramfs is .Tools && has_command("grub-reboot") && has_command("update-grub") {
+        let source = "/boot/grub/grub.cfg"
+        let contents = grub_entry(std.sys.Fs.read_text(source) ?? "", release)?
+        return .Some(RunningBoot { loader: .Grub, initramfs, kernel: release, source, entry: "window-side-normal", contents })
+    }
+    .None
+}
+
+fn systemd_boot(selected: str, release: str, initramfs: Initramfs) -> Option<RunningBoot> needs { std.sys.Fs } {
+    for root in ["/boot", "/efi", "/boot/efi"] {
+        let folder = "$root/loader/entries"
+        let chosen = std.sys.Fs.read_text("$folder/$selected") ?? ""
+        if chosen == "" { continue }
+        let entry = selected.clone()
+        // Started from our own twin: the entry it was made from is the one to describe.
+        if selected == "window-side-gpu.conf" {
+            entry = (line_after(chosen, "# window-side-source: ")?).trim().clone()
+            if !safe_name(entry) || entry == selected { return .None }
+        }
+        let contents = std.sys.Fs.read_text("$folder/$entry") ?? ""
+        if selected_bls(contents, release) { return .Some(RunningBoot { loader: .SystemdBoot, initramfs, kernel: release.clone(), source: "$folder/$entry", entry, contents }) }
+    }
+    .None
+}
+
+/// grubby describes every entry of the running kernel; ours is skipped.
+fn fedora_boot(release: str) -> Option<RunningBoot> needs { std.sys.Fs, std.sys.Process } {
+    let info = text("grubby", ["--info=/boot/vmlinuz-$release"]) catch { Problem { .. } => return .None }
+    for section in info.split("index=") {
+        let id = (line_after(section, "id=") ?? "").trim().replace("\"", "")
+        if id == "" || id == "window-side-gpu" { continue }
+        if !safe_name(id) { return .None }
+        let source = "/boot/loader/entries/$id.conf"
+        let contents = std.sys.Fs.read_text(source) ?? ""
+        if (bls_value(contents, "options") ?? "").contains("$$") {
+            let given = line_after(section, "args=")?
+            let filled: Vec<str> = []
+            for line in std.text.lines(contents) { filled.push(if line.starts_with("options ") { "options ${given.trim().replace("\"", "")}" } else { line.clone() }) }
+            contents = std.text.join(filled, "\n")
+        }
+        if !running_bls(contents, release) { return .None }
+        return .Some(RunningBoot { loader: .Grub, initramfs: .Dracut, kernel: release.clone(), source, entry: id, contents })
+    }
+    .None
+}
+
+test "boot entry names and paths stay inside the known folders" {
+    assert bls_file("/efi/loader/entries/linux.conf") is .Some(_)
+    for bad in ["/boot/loader/entries/../linux.conf", "/etc/loader/entries/linux.conf", "/boot/loader/entries/--help.conf", "/boot/loader/entries/.conf"] { assert bls_file(bad) is .None }
+    assert !safe_name("../help") && !safe_name("--help") && safe_name("6.15.1-arch1-1")
+    assert bls_value("options\troot=UUID=x quiet\n", "options") == .Some("root=UUID=x quiet")
+}
+
+test "only a plain running kernel entry can get a twin" {
+    assert !running_bls("efi /EFI/Linux/linux.efi\noptions root=x", "6.8")
+    assert !running_bls("linux /vmlinuz-6.8\ninitrd /initrd\noptions $$kernelopts", "6.8")
+    let entry = "linux /vmlinuz-6.8\ninitrd /initrd\noptions root=x\n"
+    assert running_bls(entry, "6.8") && !running_bls(entry, "6.9")
+    assert selected_bls(entry, "6.9") && !selected_bls("${entry}version 6.8\n", "6.9")
+}

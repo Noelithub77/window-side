@@ -1,0 +1,83 @@
+/// Processor, memory, boot and tool facts that shape the VM, and everything setup can choose from.
+namespace ws
+
+@derive(Eq, Show, std.Json)
+pub struct MissingTool { command: str, packages: Vec<str> }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct HostFacts {
+    cpus: Vec<u64>
+    /// Hybrid Intel processors: performance and efficiency threads.
+    performance_cpus: Vec<u64>
+    efficiency_cpus: Vec<u64>
+    threads_per_core: u64
+    memory_mib: u64
+    iommu_enabled: bool
+    iommu_flag: str
+    boot_profile: Option<RunningBoot>
+    /// Kept for older readers of this JSON.
+    limine_kernel: Option<str>
+    refresh_hz: str
+    user: str
+    omarchy: bool
+    /// `.None` when ws cannot install packages here.
+    distro: Option<Distro>
+    missing: Vec<MissingTool>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Inventory { windows: Vec<WindowsInstall>, gpus: Vec<FoundGpu>, system: HostFacts }
+
+/// Kernel CPU lists such as `0-3,8,10-11`.
+fn cpu_list(list: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in list.trim().split(",") {
+        let ends = part.split("-")
+        let first = std.num.parse_u64(ends[0]) catch { _ => continue }
+        let last = if ends.len() > 1 { std.num.parse_u64(ends[1]) ?? 0 } else { first }
+        // Nothing has more than a few thousand processors; a wrong number must not fill memory.
+        for i in first..std.num.min<u64>(last + 1, 8192) { out.push(i) }
+    }
+    out
+}
+
+fn memory_mib() -> u64 needs { std.sys.Fs } {
+    let parts = words(line_after(std.sys.Fs.read_text("/proc/meminfo") ?? "", "MemTotal:") ?? "")
+    if parts.len() == 0 { 0 } else { (std.num.parse_u64(parts[0]) ?? 0) / 1024 }
+}
+
+fn missing_tools(family: Option<Distro>) -> Vec<MissingTool> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<MissingTool> = []
+    for command in tool_names() {
+        if has_command(command) { continue }
+        let packages: Vec<str> = match family { .Some(d) => d.packages(command), .None => [] }
+        out.push(MissingTool { command: command.clone(), packages })
+    }
+    out
+}
+
+pub fn read_host() -> HostFacts needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let boot = find_boot()
+    let distro = find_distro()
+    HostFacts {
+        cpus: cpu_list(read_trimmed("/sys/devices/system/cpu/online"))
+        performance_cpus: cpu_list(read_trimmed("/sys/devices/cpu_core/cpus"))
+        efficiency_cpus: cpu_list(read_trimmed("/sys/devices/cpu_atom/cpus"))
+        threads_per_core: std.num.max<u64>(cpu_list(read_trimmed("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list")).len(), 1)
+        memory_mib: memory_mib(), iommu_enabled: iommu_on()
+        iommu_flag: if (std.sys.Fs.read_text("/proc/cpuinfo") ?? "").contains("AuthenticAMD") { "amd_iommu=on" } else { "intel_iommu=on" }
+        limine_kernel: match boot { .Some(b) => if b.loader is .Limine { .Some(b.kernel.clone()) } else { .None }, .None => .None }
+        boot_profile: boot.clone(), refresh_hz: refresh_rate(), user: std.sys.Env.var("USER") ?? "", omarchy: has_command("omarchy"), distro
+        missing: missing_tools(distro)
+    }
+}
+
+pub fn detect() -> Inventory needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    Inventory { windows: find_windows()?, gpus: find_gpus(), system: read_host() }
+}
+
+test "processor lists expand ranges and single numbers" {
+    assert cpu_list("0-3,8,10-11\n") == [0, 1, 2, 3, 8, 10, 11]
+    assert cpu_list("").len() == 0 && cpu_list("x-3").len() == 0
+}

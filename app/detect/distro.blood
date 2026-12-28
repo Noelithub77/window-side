@@ -1,0 +1,108 @@
+/// Distro families from `/etc/os-release`: packages, firmware and libvirt services for each.
+namespace ws
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Distro { Arch, Debian, Fedora }
+
+/// Commands ws calls and the packages that provide them, separated by spaces: Arch, Debian and Ubuntu, Fedora.
+const TOOLS: [(str, [str; 3]); 15] = [
+    ("virsh", ["libvirt", "libvirt-daemon-system libvirt-clients", "libvirt"]),
+    ("qemu-system-x86_64", ["qemu-base", "qemu-system-x86", "qemu-kvm"]),
+    ("swtpm", ["swtpm", "swtpm", "swtpm"]),
+    ("swtpm_setup", ["swtpm", "swtpm-tools", "swtpm-tools"]),
+    ("dnsmasq", ["dnsmasq", "dnsmasq-base", "dnsmasq"]),
+    ("virt-viewer", ["virt-viewer", "virt-viewer", "virt-viewer"]),
+    ("xorriso", ["libisoburn", "xorriso", "xorriso"]),
+    ("bsdtar", ["libarchive", "libarchive-tools", "bsdtar"]),
+    ("curl", ["curl", "curl", "curl"]),
+    ("setfacl", ["acl", "acl", "acl"]),
+    ("udisksctl", ["udisks2", "udisks2", "udisks2"]),
+    ("mkfs.fat", ["dosfstools", "dosfstools", "dosfstools"]),
+    ("dmsetup", ["device-mapper", "dmsetup", "device-mapper"]),
+    ("lspci", ["pciutils", "pciutils", "pciutils"]),
+    ("secret-tool", ["libsecret", "libsecret-tools", "libsecret"])
+]
+
+fn Distro.index(d: Distro) -> u64 { match d { .Arch => 0, .Debian => 1, .Fedora => 2 } }
+pub fn Distro.name(d: Distro) -> str { match d { .Arch => "arch", .Debian => "debian", .Fedora => "fedora" } }
+
+/// UEFI firmware; libvirt picks the image through its firmware descriptors.
+pub fn Distro.firmware_folder(d: Distro) -> str { match d { .Arch => "/usr/share/edk2/x64", .Debian => "/usr/share/OVMF", .Fedora => "/usr/share/edk2/ovmf" } }
+pub fn Distro.firmware_package(d: Distro) -> str { match d { .Debian => "ovmf", _ => "edk2-ovmf" } }
+
+pub fn tool_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for (command, _) in TOOLS { out.push(command.clone()) }
+    out
+}
+
+/// Packages providing `command`.
+pub fn Distro.packages(d: Distro, command: str) -> Vec<str> {
+    for (name, by_family) in TOOLS { if name == command { return words(by_family[d.index()]) } }
+    []
+}
+
+pub fn Distro.required_packages(d: Distro) -> Vec<str> {
+    let out: Vec<str> = []
+    for command in tool_names() { for p in d.packages(command) { if !holds(out, p) { out.push(p.clone()) } } }
+    if !holds(out, d.firmware_package()) { out.push(d.firmware_package()) }
+    out
+}
+
+/// Packages this family may install; the root side refuses anything else.
+pub fn Distro.knows(d: Distro, package: str) -> bool { holds(d.required_packages(), package) }
+
+/// Program and arguments that install packages without asking.
+pub fn Distro.installer(d: Distro) -> Vec<str> {
+    match d {
+        .Arch => ["pacman", "-S", "--needed", "--noconfirm"]
+        .Debian => ["apt-get", "install", "-y", "--no-install-recommends"]
+        .Fedora => ["dnf", "install", "-y"]
+    }
+}
+
+/// Fedora runs libvirt as one socket-activated service per driver.
+pub fn libvirt_units(d: Option<Distro>) -> Vec<str> {
+    if d == .Some(.Fedora) { ["virtqemud.socket", "virtnetworkd.socket", "virtstoraged.socket", "virtnodedevd.socket", "virtsecretd.socket"] } else { ["libvirtd.service"] }
+}
+
+/// The service that runs QEMU guests. libvirt reads hook scripts only when it starts.
+pub fn libvirt_daemon(d: Option<Distro>) -> str { if d == .Some(.Fedora) { "virtqemud.service" } else { "libvirtd.service" } }
+
+/// libvirt-guests reads this file over its own defaults.
+pub fn Distro.guests_conf(d: Distro) -> str {
+    match d { .Arch => "/etc/conf.d/libvirt-guests", .Debian => "/etc/default/libvirt-guests", .Fedora => "/etc/sysconfig/libvirt-guests" }
+}
+
+fn parse_distro(os_release: str) -> Option<Distro> {
+    for key in ["ID=", "ID_LIKE="] {
+        let value = (line_after(os_release, key) ?? "").replace("\"", "").replace("'", "")
+        for id in words(value) {
+            if id == "arch" { return .Some(.Arch) }
+            if id == "debian" || id == "ubuntu" { return .Some(.Debian) }
+            if id == "fedora" || id == "rhel" || id == "centos" { return .Some(.Fedora) }
+        }
+    }
+    .None
+}
+
+pub fn find_distro() -> Option<Distro> needs { std.sys.Fs } {
+    for path in ["/etc/os-release", "/usr/lib/os-release"] {
+        let text = read_trimmed(path)
+        if text != "" { return parse_distro(text) }
+    }
+    .None
+}
+
+test "families follow ID, then ID_LIKE" {
+    assert parse_distro("NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n") == .Some(.Debian)
+    assert parse_distro("ID=neon\nID_LIKE=\"ubuntu debian\"\n") == .Some(.Debian)
+    assert parse_distro("ID_LIKE=debian\nID=arch\n") == .Some(.Arch)
+    assert parse_distro("ID=opensuse-tumbleweed\nID_LIKE=\"opensuse suse\"\n") is .None
+}
+
+test "a family installs only its own packages" {
+    assert Distro.Arch.knows("qemu-base") && !Distro.Fedora.knows("qemu-base")
+    assert Distro.Debian.knows("libvirt-clients") && !Distro.Arch.knows("sudo") && !Distro.Arch.knows("")
+}

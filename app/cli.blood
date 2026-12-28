@@ -2,16 +2,19 @@
 namespace ws
 
 /// Runs one command and returns its exit code. Only a failed lifecycle command also raises a notification.
-pub fn command_line(name: str, extra: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let result: Option<Problem> = try { run_command(name, extra)?; .None } catch { e => .Some(e) }
+pub fn command_line(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let result: Option<Problem> = try { run_command(args)?; .None } catch { e => .Some(e) }
+    let name = args[0]
     let .Some(p) = result else { return 0 }
     std.sys.Stdio.eprintln("window-side: ${p.text}")
     for lifecycle in ["define", "launch", "console", "stop", "force-stop"] { if name == lifecycle { notify(.Critical, p.text) } }
     1
 }
 
-fn run_command(name: str, extra: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
-    if extra is .Some(word) { fail Problem { text: "Unexpected argument: $word" } }
+fn run_command(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let name = args[0]
+    if name == "setup" { setup_command(args)?; return }
+    if args.len() > 1 { fail Problem { text: "Unexpected argument: ${args[1]}" } }
     let .Some(c) = Config.find()? else { fail Problem { text: "Missing configuration: ${config_path()}. Run ws setup first." } }
     let profile = boot_profile(c.gpu)
     if name == "status" { print(status_line(c.vm.name, profile))? }
@@ -27,9 +30,19 @@ fn print(line: str) needs { std.sys.Stdio } fails { Problem } {
     std.sys.Stdio.write_out("$line\n") catch { e => fail io_problem("Could not print", e) }
 }
 
+fn print_json(raw: str) needs { std.sys.Stdio } fails { Problem } {
+    print(std.json.format_pretty(raw) catch { e => fail Problem { text: "Could not print JSON: ${e.format()}" } })?
+}
+
 fn status_line(domain: str, profile: Option<BootProfile>) -> str needs { std.sys.Process } {
     let printed = virsh(["domstate", domain.clone()]) catch { Problem { .. } => "" }
     let state = printed.split("\n")[0].lower()
     let entry = match profile { .Some(.Gpu) => "gpu", .Some(.Normal) => "normal", .None => "unknown" }
     "window-side: ${if state == "" { "not configured" } else { state }} (boot profile: $entry)"
+}
+
+fn setup_command(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let step = if args.len() > 1 { args[1].clone() } else { "" }
+    if step == "detect" { print_json(std.json.encode(detect()?))? }
+    else { fail Problem { text: "The Blood app does not have `ws setup $step` yet." } }
 }

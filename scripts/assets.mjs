@@ -10,6 +10,9 @@ const TEXTS = {
   DISPLAY_STARTUP_PS1: "assets/guest/display-startup.ps1",
   DISPLAY_SCALE_PS1: "assets/guest/set-display-scale.ps1",
   DISPLAY_RESOLUTION_PS1: "assets/guest/set-display-resolution.ps1",
+  DOMAIN_XML: "assets/host/domain.xml",
+  VIRTUAL_DISK_SH: "assets/host/virtual-disk.sh",
+  NTFS_HOOK_SH: "assets/host/ntfs-hook.sh",
   LOOKING_GLASS_PS1: "assets/guest/install-looking-glass.ps1",
 }
 const out = join(root, "app/assets.blood")
