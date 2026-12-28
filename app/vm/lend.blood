@@ -1,0 +1,267 @@
+/// Lending the graphics card: in a normal boot Windows takes it for one run, and libvirt gives it back when Windows
+/// stops. A card in use is never taken, since an NVIDIA driver that is still open would never let go of it.
+namespace ws
+
+/// What decides whether Linux can lend its card right now.
+@derive(Eq, Show)
+struct CardFacts {
+    name: str = "the graphics card"
+    found: bool = true
+    /// Sockets in plain words: those with a monitor, and all of them. `BUILT_IN` is the laptop's own screen.
+    monitors: Vec<str> = []
+    ports: Vec<str> = []
+    programs: Vec<str> = []
+    /// The root side checks once more right before the card moves.
+    guarded: bool = true
+    short_of_memory: bool = false
+    /// The card already failed since Linux started.
+    faulty: bool = false
+}
+
+const DESKTOPS: [str; 5] = ["Hyprland", "kwin_wayland", "gnome-shell", "Xorg", "Xwayland"]
+const BUILT_IN: str = "built-in screen"
+const OURSELVES: str = "Window Side"
+const INSTEAD: str = "Windows uses the virtual display."
+
+fn CardFacts.blocker(f: CardFacts) -> Option<Obstacle> {
+    if !f.found { .Some(.Missing) }
+    else if f.faulty { .Some(.Fault) }
+    else if f.monitors.len() > 0 { .Some(.Monitor) }
+    else if f.programs.len() > 0 { .Some(.Program) }
+    else if !f.guarded { .Some(.Setup) }
+    else if f.short_of_memory { .Some(.Memory) }
+    else { .None }
+}
+
+fn listed(names: Vec<str>) -> str {
+    if names.len() < 2 { return if names.len() == 0 { "" } else { names[0].clone() } }
+    let most: Vec<str> = []
+    for i in 0..names.len() - 1 { most.push(names[i].clone()) }
+    "${std.text.join(most, ", ")} and ${names[names.len() - 1]}"
+}
+
+/// The desktop first, since closing the others is no use while it holds the card.
+fn few(programs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in programs { if holds(DESKTOPS, p) { out.push(p.clone()) } }
+    for p in programs { if !holds(DESKTOPS, p) { out.push(p.clone()) } }
+    if out.len() <= 4 { return out }
+    [out[0].clone(), out[1].clone(), out[2].clone(), "${out.len() - 3} more"]
+}
+
+/// One sentence a person can act on.
+fn CardFacts.reason(f: CardFacts, why: Obstacle) -> str {
+    let card = f.name
+    match why {
+        .Missing => "The graphics card was not found."
+        .Fault => "Linux keeps $card, which failed earlier. Restart the computer to use it again."
+        .Monitor => if holds(f.monitors, BUILT_IN) { "The built-in screen uses $card, so Linux keeps it." } else { "A monitor is on ${listed(f.monitors)}, so Linux keeps $card." }
+        .Program => if f.programs.len() == 1 && f.programs[0] == OURSELVES { "Quit Window Side and open it again to lend $card." }
+            else { "${listed(few(f.programs))} ${if f.programs.len() == 1 { "is" } else { "are" }} using $card, so Linux keeps it." }
+        .Setup => "Run setup once more to lend $card."
+        .Memory => "Too little memory is free to lend $card."
+        .Failed => "Windows could not take $card, so Linux keeps it."
+    }
+}
+
+fn CardFacts.kept(f: CardFacts, why: Obstacle) -> Lending { Lending { on: true, blocked_by: .Some(why), detail: .Some("${f.reason(why)} $INSTEAD"), programs: if why is .Program { f.programs.clone() } else { [] } } }
+
+/// The answer before a start: who gets the card, and why.
+fn CardFacts.lending(f: CardFacts) -> Lending {
+    if f.blocker() is .Some(why) { return f.kept(why) }
+    Lending { on: true, detail: .Some("Windows gets ${f.name} at its next start.${f.sockets()}") }
+}
+
+fn CardFacts.lent(f: CardFacts) -> Lending { Lending { on: true, lent: true, detail: .Some("Windows has ${f.name}.${f.sockets()}") } }
+
+/// Once the card is gone nobody can see a monitor being plugged in, so this is said every time.
+fn CardFacts.sockets(f: CardFacts) -> str {
+    let outside: Vec<str> = []
+    for p in f.ports { if p != BUILT_IN { outside.push(p.clone()) } }
+    if outside.len() == 0 { return "" }
+    " ${listed(outside)} ${if outside.len() == 1 { "works" } else { "work" }} again once Windows is off."
+}
+
+/// Why a start with the card failed, from what the root side printed as `window-side-lend [what names]`.
+fn CardFacts.refused(f: CardFacts, said: str) -> Lending {
+    let told = between(said, "window-side-lend [", "]") ?? ""
+    let now = f.clone()
+    if after(told, "program ") is .Some(names) {
+        for n in names.split(", ") { now.programs.push(shown_name(n)) }
+        return now.kept(.Program)
+    }
+    if after(told, "monitor ") is .Some(connector) {
+        now.monitors = [port_name(connector) ?? connector.clone()]
+        return now.kept(.Monitor)
+    }
+    if told == "fault" { return now.kept(.Fault) }
+    now.kept(.Failed)
+}
+
+/// `card0-HDMI-A-2` as the socket people know, or `.None` for one without a socket.
+fn port_name(connector: str) -> Option<str> {
+    let parts = connector.split("-")
+    if parts.len() < 2 { return .None }
+    let kind = parts[1]
+    if holds(["eDP", "LVDS", "DSI"], kind) { return .Some(BUILT_IN) }
+    if holds(["Writeback", "Virtual"], kind) { return .None }
+    .Some(if kind == "DP" { "DisplayPort" } else if kind == "USB" { "USB-C" } else { kind.clone() })
+}
+
+fn shown_name(program: str) -> str { if holds(["ws", "window-side", "window-side-viewer"], program) { OURSELVES } else { program.clone() } }
+
+fn add_once(mut list: Vec<str>, one: str) { if !holds(list, one) { list.push(one.clone()) } }
+
+/// The device files through which a program holds this card.
+fn card_files(gpu: GpuConfig) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in names_in("${pci_device(gpu.address)}/drm") { if name.starts_with("card") || name.starts_with("renderD") { out.push("/dev/dri/$name") } }
+    if pci_driver(gpu.address) == .Some("nvidia") {
+        let minor = (line_after(nvidia_information(gpu), "Device Minor:") ?? "0").trim().clone()
+        for name in ["nvidia$minor", "nvidia-uvm", "nvidia-modeset"] { out.push("/dev/$name") }
+    }
+    out
+}
+
+fn nvidia_information(gpu: GpuConfig) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/proc/driver/nvidia/gpus/${gpu.address}/information") ?? "" }
+
+/// This user's programs that hold any of `files` open. Others' are only visible to the root side.
+fn programs_using(files: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if files.len() == 0 { return out }
+    for process in names_in("/proc") {
+        let id: Option<u64> = try std.num.parse_u64(process)
+        if id is .None { continue }
+        let uses = for one in names_in("/proc/$process/fd") {
+            let target = std.sys.Fs.read_link("/proc/$process/fd/$one") catch { std.sys.IoError { .. } => continue }
+            if holds(files, target) { break true }
+        } else { false }
+        if !uses { continue }
+        let program = std.sys.Fs.read_link("/proc/$process/exe") catch { std.sys.IoError { .. } => read_trimmed("/proc/$process/comm") }
+        let parts = program.replace(" (deleted)", "").split("/")
+        add_once(mut out, shown_name(parts[parts.len() - 1]))
+    }
+    out
+}
+
+fn card_facts(gpu: GpuConfig) -> CardFacts needs { std.sys.Fs } {
+    let device = pci_device(gpu.address)
+    let f = CardFacts { found: exists("$device/vendor"), guarded: exists(CARD_HOOK) }
+    if !f.found { return f }
+    if nvidia_information(gpu).contains(" RTX ") { f.name = "the RTX" }
+    for card in names_in("$device/drm") {
+        for connector in names_in("$device/drm/$card") {
+            if !connector.starts_with("$card-") { continue }
+            let .Some(port) = port_name(connector) else { continue }
+            add_once(mut f.ports, port)
+            if read_trimmed("$device/drm/$card/$connector/status") == "connected" { add_once(mut f.monitors, port) }
+        }
+    }
+    // A monitor already decides it, and looking through every program takes longer.
+    if f.monitors.len() == 0 { f.programs = programs_using(card_files(gpu)) }
+    if free_memory() is .Some(free) { f.short_of_memory = memory_is_short(free) }
+    f
+}
+
+/// Starts Windows with the card, or leaves everything as it was and says why. Fails only when the card hangs.
+fn start_lent(c: Config, gpu: GpuConfig) -> Lending needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let facts = card_facts(gpu)
+    if facts.blocker() is .Some(why) { return facts.kept(why) }
+    let ready = try {
+        verify_gpu_topology(gpu)?
+        attach_gpu(c)?
+        pin_what_fits(c)?
+        true
+    } catch { Problem { .. } => false }
+    let said = ""
+    if ready {
+        let ended = output_within("virsh", ["-c", URI, "start", c.vm.name.clone()], 90)?
+        let .Some(out) = ended else { fail Problem { text: "Linux did not let go of ${facts.name}. Restart the computer before starting Windows again." } }
+        if succeeded(out) { return facts.lent() }
+        said = out.stderr
+    }
+    // libvirt has already put the card back, so only the definition still asks for it.
+    let _ = virsh(["define", "--validate", domain_file()]) catch { e => fail e.because("Could not go back to the virtual display") }
+    facts.refused(said)
+}
+
+fn lending_file() -> str needs { std.sys.Env } { "${state_dir()}/lending.json" }
+
+/// What the window and `ws status` say: how this run started, or what the next start would do.
+pub fn lending_now(c: Config, state: VmState) -> Lending needs { std.sys.Env, std.sys.Fs } {
+    let .Some(gpu) = c.gpu else { return Lending {} }
+    if !gpu.lend || booted_profile(c.gpu) != .Some(.Normal) { return Lending { on: gpu.lend } }
+    let lent = gpu_claimed(gpu)
+    if state.on() {
+        let kept = std.json.decode<Lending>(std.sys.Fs.read_text(lending_file()) ?? "") catch { std.json.Bad { .. } => Lending {} }
+        return if kept.on && kept.lent == lent { kept } else { Lending { on: true, lent } }
+    }
+    if lent { return Lending { on: true, blocked_by: .Some(.Failed), detail: .Some("Linux did not get the graphics card back. Restart the computer to use it again.") } }
+    card_facts(gpu).lending()
+}
+
+/// Turns lending on or off, for the switch and `ws config set gpu.lend`.
+pub fn with_lending(c: Config, on: bool) -> Config fails { Problem } {
+    let next = c.clone()
+    let .Some(gpu) = c.gpu else { fail problem("Choose a graphics card in setup before lending it") }
+    next.gpu = .Some(GpuConfig { lend: on, ..gpu.clone() })
+    next
+}
+
+test "a monitor keeps the card with Linux, whatever else is true" {
+    let f = CardFacts { name: "the RTX", monitors: ["HDMI"], ports: ["HDMI"], programs: ["hex"], guarded: false, short_of_memory: true }
+    let l = f.lending()
+    assert l.blocked_by == .Some(.Monitor) && !l.lent
+    assert l.detail == .Some("A monitor is on HDMI, so Linux keeps the RTX. Windows uses the virtual display.")
+}
+
+test "a program in the way is named" {
+    assert CardFacts { programs: ["hex", "Hyprland", "java"] }.lending().detail == .Some("Hyprland, hex and java are using the graphics card, so Linux keeps it. Windows uses the virtual display.")
+    let many = CardFacts { programs: ["a", "b", "c", "Hyprland", "d", "e"] }.lending()
+    assert many.programs.len() == 6 && (many.detail ?? "").starts_with("Hyprland, a, b and 3 more are using")
+    // The open window itself cannot be closed by the person reading this, only reopened.
+    assert CardFacts { programs: ["Window Side"] }.lending().detail == .Some("Quit Window Side and open it again to lend the graphics card. Windows uses the virtual display.")
+}
+
+test "a free card is lent, a missing, failed or unguarded one is not" {
+    assert CardFacts { ports: ["HDMI", "built-in screen"] }.lending() == Lending { on: true, detail: .Some("Windows gets the graphics card at its next start. HDMI works again once Windows is off.") }
+    assert CardFacts { found: false, monitors: ["HDMI"] }.lending().blocked_by == .Some(.Missing)
+    assert CardFacts { faulty: true }.lending().blocked_by == .Some(.Fault)
+    assert CardFacts { guarded: false }.lending().blocked_by == .Some(.Setup)
+    assert CardFacts { short_of_memory: true }.lending().blocked_by == .Some(.Memory)
+}
+
+priv fn hook_error(what: str) -> str { "error: Hook script execution failed: unexpected exit status 1: window-side-lend [$what]\n" }
+
+test "what the root side saw at the last moment is what people read" {
+    let f = CardFacts { name: "the RTX", ports: ["HDMI"] }
+    assert f.refused(hook_error("program nvidia-smi, sunshine")).detail == .Some("nvidia-smi and sunshine are using the RTX, so Linux keeps it. Windows uses the virtual display.")
+    assert f.refused(hook_error("monitor card0-DP-3")).detail == .Some("A monitor is on DisplayPort, so Linux keeps the RTX. Windows uses the virtual display.")
+    assert f.refused(hook_error("fault")).blocked_by == .Some(.Fault)
+    assert f.refused("error: internal error: qemu unexpectedly closed the monitor").blocked_by == .Some(.Failed)
+}
+
+test "monitors and programs are read only from the card being lent" {
+    provide { std.sys.MemFs() } {
+        let card = GpuConfig { address: "0000:01:00.0", ids: [] }
+        let device = "/sys/bus/pci/devices/0000:01:00.0"
+        for folder in ["$device/drm/card0/card0-HDMI-A-2", "$device/drm/card0/card0-eDP-2", "$device/drm/renderD129", "/sys/bus/pci/drivers/nvidia"
+            "/sys/bus/pci/devices/0000:00:02.0/drm/card1/card1-HDMI-A-1", "/proc/driver/nvidia/gpus/0000:01:00.0", "/proc/7/fd", "/proc/8/fd", "/proc/9/fd"] { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.write_text("$device/vendor", "0x10de\n")?
+        std.sys.Fs.symlink("/sys/bus/pci/drivers/nvidia", "$device/driver")?
+        std.sys.write_text("/proc/driver/nvidia/gpus/0000:01:00.0/information", "Model: \t NVIDIA GeForce RTX 4060 Laptop GPU\nDevice Minor: \t 1\n")?
+        std.sys.write_text("$device/drm/card0/card0-HDMI-A-2/status", "disconnected\n")?
+        std.sys.write_text("$device/drm/card0/card0-eDP-2/status", "disconnected\n")?
+        std.sys.write_text("/sys/bus/pci/devices/0000:00:02.0/drm/card1/card1-HDMI-A-1/status", "connected\n")?
+        // Another NVIDIA card, this one, and the shared control file that holds no card.
+        std.sys.Fs.symlink("/dev/nvidia0", "/proc/7/fd/3")?
+        std.sys.Fs.symlink("/usr/bin/other", "/proc/7/exe")?
+        std.sys.Fs.symlink("/dev/nvidia1", "/proc/8/fd/3")?
+        std.sys.Fs.symlink("/usr/bin/hex", "/proc/8/exe")?
+        std.sys.Fs.symlink("/dev/nvidiactl", "/proc/9/fd/3")?
+        let f = card_facts(card)
+        assert f.name == "the RTX" && f.monitors.len() == 0 && f.programs == ["hex"] && f.ports.len() == 2
+        std.sys.write_text("$device/drm/card0/card0-HDMI-A-2/status", "connected\n")?
+        assert card_facts(card).monitors == ["HDMI"]
+    }
+}

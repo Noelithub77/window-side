@@ -33,6 +33,12 @@ pub fn verify_gpu_topology(gpu: GpuConfig) needs { std.sys.Fs } fails { Problem 
     if !(std.sys.Fs.exists("$device/reset") ?? false) { fail problem("The GPU does not expose a PCI reset interface.") }
 }
 
+/// Whether Windows has the whole card, or could take it at once.
+fn gpu_claimed(gpu: GpuConfig) -> bool needs { std.sys.Fs } {
+    for f in gpu.functions() { if pci_driver(f) != .Some("vfio-pci") { return false } }
+    true
+}
+
 pub fn verify_gpu_claimed(gpu: GpuConfig) needs { std.sys.Fs } fails { Problem } {
     let functions = gpu.functions()
     for i in 0..functions.len() {

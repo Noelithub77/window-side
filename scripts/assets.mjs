@@ -21,6 +21,7 @@ const TEXTS = {
   AGENT_PROMPT: "assets/agent-setup.md",
   CONFIG_SCHEMA: "assets/host/config.schema.json",
   NTFS_HOOK_SH: "assets/host/ntfs-hook.sh",
+  GRAPHICS_HOOK_SH: "assets/host/graphics-hook.sh",
   LOOKING_GLASS_PS1: "assets/guest/install-looking-glass.ps1",
 }
 function raw(text) {

@@ -12,6 +12,13 @@ pub fn output(program: str, args: [str]) -> std.sys.Output needs { std.sys.Proce
     try { std.sys.Process.run_status(command(program, args))? } catch { e => fail io_problem("Could not run $program", e) }
 }
 
+/// Like `output`, but gives up after `seconds` and returns `.None`.
+pub fn output_within(program: str, args: [str], seconds: u64) -> Option<std.sys.Output> needs { std.sys.Process } fails { Problem } {
+    let cmd = command(program, args)
+    std.sys.timeout(mut cmd, seconds * 1_000_000_000)
+    try { .Some(std.sys.Process.run_status(cmd)?) } catch { e => if e.kind is .TimedOut { .None } else { fail io_problem("Could not run $program", e) } }
+}
+
 /// Starts a program that lives on by itself. Its output goes nowhere, since an open pipe would keep ws waiting for it.
 pub fn detach(program: str, args: [str]) needs { std.sys.Process } fails { Problem } {
     let all: Vec<str> = ["-f", "sh", "-c", "exec \"$@\" >/dev/null 2>&1", "sh", program.clone()]
@@ -69,4 +76,11 @@ pub fn runs(path: str) -> bool needs { std.sys.Fs } {
 
 pub fn require(program: str) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     if !has_command(program) { fail Problem { text: "Required command is missing: $program" } }
+}
+
+test "a program that never ends is given up on" {
+    provide { std.sys.SystemProcess } {
+        assert output_within("sleep", ["30"], 1)? is .None
+        assert output_within("true", [], 30)? is .Some(_)
+    }
 }

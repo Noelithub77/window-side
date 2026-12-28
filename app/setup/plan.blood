@@ -84,7 +84,9 @@ fn planned_disk(w: WindowsInstall) -> DiskConfig fails { Problem } {
 
 fn planned_config(i: Inventory, w: WindowsInstall, card: Option<FoundGpu>, choices: Choices, existing: Option<Config>) -> Config fails { Problem } {
     let disk = planned_disk(w)?
-    let gpu: Option<GpuConfig> = match card { .Some(g) => .Some(GpuConfig { address: g.address.clone(), audio_address: g.audio_address.clone(), ids: g.ids.clone() }), .None => .None }
+    let lend = false
+    if existing is .Some(old) && old.gpu is .Some(before) && card is .Some(g) { lend = before.lend && before.address == g.address }
+    let gpu: Option<GpuConfig> = match card { .Some(g) => .Some(GpuConfig { address: g.address.clone(), audio_address: g.audio_address.clone(), ids: g.ids.clone(), lend }), .None => .None }
     let hz = i.system.refresh_hz.clone()
     match existing {
         .Some(old) => {
@@ -144,7 +146,9 @@ pub fn make_plan(i: Inventory, choices: Choices, existing: Option<Config>) -> Pl
     if !config.vm.virtio { notes.push("First boot uses SATA and e1000e until the VirtIO drivers are installed.") }
     let _ = viewer_program() catch { Problem { .. } => { notes.push("Reinstall Window Side to restore its Windows viewer."); "" } }
 
+    if !only(config.vm.name, "._-") { fail problem("The VM name has characters setup cannot use") }
     let files: Vec<SystemFile> = [frame_buffer_file(host.user)]
+    if card is .Some(_) { files.push(card_hook(config.vm.name)) }
     let gpu_kernel: Option<str> = .None
     let boot_profile: Option<RunningBoot> = .None
     if card is .Some(g) && host.boot_profile is .Some(boot) {
@@ -161,7 +165,7 @@ pub fn make_plan(i: Inventory, choices: Choices, existing: Option<Config>) -> Pl
             let has_group = try { succeeded(output("getent", ["group", "libvirt-qemu"])?) } catch { Problem { .. } => false }
             let group = if has_group { "libvirt-qemu" } else { "kvm" }
             files.push(drive_rule(drive_serial(w.disk)?, group))
-            if !only(config.vm.name, "._-") || !only(w.filesystem_uuid, "._-") { fail problem("The VM name or the Windows volume ID has characters setup cannot use") }
+            if !only(w.filesystem_uuid, "._-") { fail problem("The Windows volume ID has characters setup cannot use") }
             files.push(mount_hook(config.vm.name, w.filesystem_uuid))
         }
         .Partition => {

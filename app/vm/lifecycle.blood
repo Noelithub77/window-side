@@ -26,9 +26,10 @@ fn verify_host(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std
     if !has_uuid(text("lsblk", ["-nrpo", "UUID", host])?, c.disk.windows_partition_uuid) {
         fail problem("The Windows partition identity does not match the configured disk.")
     }
-    if c.gpu is .Some(gpu) {
+    // Without the card, whatever is wrong with it is no reason to keep Windows off.
+    if c.gpu is .Some(gpu) && profile == .Some(.Gpu) {
         verify_gpu_topology(gpu)?
-        if profile == .Some(.Gpu) { verify_gpu_claimed(gpu)? }
+        verify_gpu_claimed(gpu)?
     }
     if profile is .None { fail problem("The current boot profile could not be identified. Reboot Linux before starting Windows.") }
 }
@@ -159,21 +160,28 @@ pub fn start_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.En
     }
     if free_memory() is .Some(free) && memory_is_short(free) { notify(.Critical, "Only ${free / 1024} GB of memory is free, so Linux and Windows may both be slow.") }
     setup_domain(c, profile)?
-    // A passed-through card pins all of the memory, so there it stays whole.
-    if profile != .Some(.Gpu) { fit_before_start(c)? }
     unmount_windows_disk(c)?
+    let lending = match c.gpu { .Some(gpu) => if gpu.lend && profile == .Some(.Normal) { start_lent(c, gpu)? } else { Lending {} }, .None => Lending {} }
+    save_text(lending_file(), std.json.encode(lending))?
+    if !lending.lent { start_unlent(c, profile, lending.detail)? } else if lending.detail is .Some(said) { notify(.Normal, said) }
+    grant_viewer_access()
+    let started = text("date", ["+%s"]) ?? ""
+    std.sys.write_text("$state/started-at", started) catch { e => fail io_problem("Could not record the start time", e) }
+}
+
+/// The start that leaves the card where the boot put it. `why` says why it was not lent.
+fn start_unlent(c: Config, profile: Option<BootProfile>, why: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
     if profile == .Some(.Gpu) {
         attach_gpu(c)?
         notify(.Normal, "Starting Windows with the GPU, ${c.vm.memory_mib / 1024} GB RAM, and ${c.vm.vcpus} vCPUs.")
     } else {
-        notify(.Normal, "Starting Windows with Linux keeping the GPU.")
+        // A passed-through card pins all of the memory, so only here can it start smaller.
+        fit_before_start(c)?
+        notify(.Normal, why ?? "Starting Windows with Linux keeping the GPU.")
     }
     let _ = virsh(["start", c.vm.name.clone()]) catch {
         e => fail e.because("Libvirt could not start Windows. Reboot to the normal profile if the GPU profile is active.")
     }
-    grant_viewer_access()
-    let started = text("date", ["+%s"]) ?? ""
-    std.sys.write_text("$state/started-at", started) catch { e => fail io_problem("Could not record the start time", e) }
 }
 
 /// Whether Windows has come far enough to answer questions.

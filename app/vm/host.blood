@@ -1,7 +1,14 @@
 /// Which boot entry this Linux session came from: the GPU one hands the card to vfio-pci for Windows.
 namespace ws
 
+/// A normal boot that has lent the card counts as the GPU one, since everything about the running Windows is the same.
 pub fn boot_profile(gpu: Option<GpuConfig>) -> Option<BootProfile> needs { std.sys.Fs } {
+    let booted = booted_profile(gpu)
+    if booted == .Some(.Normal) && gpu is .Some(card) && gpu_claimed(card) { .Some(.Gpu) } else { booted }
+}
+
+/// What the boot menu chose, whoever has the card now.
+fn booted_profile(gpu: Option<GpuConfig>) -> Option<BootProfile> needs { std.sys.Fs } {
     let read: Option<str> = try std.sys.Fs.read_text("/proc/cmdline")
     let line = read?
     profile_from(line, gpu)

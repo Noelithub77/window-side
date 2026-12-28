@@ -4,7 +4,7 @@ namespace ws
 /// Whether a key may change here, and whether the VM must be defined again after it.
 fn changes_domain(key: str) -> bool fails { Problem } {
     if key == "vm.memory_mib" || key == "vm.vcpus" { return true }
-    if holds(["windows.user", "windows.refresh_hz", "boot.normal_entry", "boot.gpu_entry", "hooks.before_start", "hooks.storage_status"], key) { return false }
+    if holds(["windows.user", "windows.refresh_hz", "boot.normal_entry", "boot.gpu_entry", "gpu.lend", "hooks.before_start", "hooks.storage_status"], key) { return false }
     if key == "vm.virtio" || key == "windows.provisioned" { fail Problem { text: "$key is managed by `ws setup first-boot`" } }
     if key.starts_with("vm.") || key.starts_with("disk.") || key.starts_with("gpu") { fail Problem { text: "$key changes system files; use `ws setup plan` and `ws setup apply`" } }
     fail unknown_key(key)
@@ -32,6 +32,7 @@ fn with_value(c: Config, key: str, raw: str) -> Config fails { Problem } {
     else if key == "windows.refresh_hz" { next.windows.refresh_hz = word }
     else if key == "boot.normal_entry" { next.boot.normal_entry = word }
     else if key == "boot.gpu_entry" { next.boot.gpu_entry = word }
+    else if key == "gpu.lend" { return with_lending(c, decoded_value<bool>(key, raw)?)? }
     else if key == "hooks.before_start" { next.hooks.before_start = decoded_value<Vec<str>>(key, raw)? }
     else { next.hooks.storage_status = decoded_value<Vec<str>>(key, raw)? }
     next
@@ -71,6 +72,7 @@ fn resize(c: Config, next: Config, key: str) needs { std.sys.Env, std.sys.Fs, st
 
 test "only safe keys can be set by hand" {
     assert changes_domain("vm.memory_mib")? && !changes_domain("boot.gpu_entry")?
+    assert !changes_domain("gpu.lend")?
     for bad in ["disk.id", "gpu.ids", "vm.virtio", "nope"] { assert (try { let _ = changes_domain(bad)?; true } catch { Problem { .. } => false }) == false }
 }
 

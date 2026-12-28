@@ -65,6 +65,11 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "lend": {
+          "default": false,
+          "description": "In a normal boot, Windows borrows the card while it runs, unless a monitor or a program needs it.",
+          "type": "boolean"
         }
       },
       "required": [

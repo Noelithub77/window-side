@@ -29,6 +29,11 @@ GPU to pass through (or `none`), memory and CPUs, with short pros and cons.
 GPU passthrough needs a second GPU or a GPU boot entry; while Windows holds
 the card, Linux cannot use it until a normal boot.
 
+`ws config set gpu.lend true` lets Windows borrow the card in a normal boot
+instead. A monitor on the card, or a program using it, keeps it with Linux and
+Windows starts on the virtual display. `ws status` says which. Setup must have
+run once since this option was added.
+
 ```sh
 ws setup plan --gpu none --memory-gib 12 --vcpus 8
 ```

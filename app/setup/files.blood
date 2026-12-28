@@ -7,6 +7,8 @@ const PACMAN_HOOK: str = "/etc/pacman.d/hooks/95-window-side-gpu-entry.hook"
 pub const TMPFILES_CONF: str = "/etc/tmpfiles.d/10-window-side-looking-glass.conf"
 const UDEV_RULE: str = "/etc/udev/rules.d/70-window-side.rules"
 const LIBVIRT_HOOK: str = "/etc/libvirt/hooks/qemu.d/window-side-dirty"
+/// Root's last look before a card is lent; without it none is.
+pub const CARD_HOOK: str = "/etc/libvirt/hooks/qemu.d/window-side-graphics"
 const NTFS_MOUNT_HELPER: str = "/usr/bin/mount.ntfs3"
 const DISK_SCRIPT: str = "/usr/local/lib/window-side/virtual-disk"
 const DISK_SERVICE: str = "/etc/systemd/system/window-side-disk.service"
@@ -16,7 +18,7 @@ pub const INITRAMFS_MODULES: str = "/etc/initramfs-tools/modules"
 const DRACUT_CONF: str = "/etc/dracut.conf.d/70-window-side-vfio.conf"
 pub const GPU_ENTRY: str = "window-side-gpu"
 
-const ALLOWED: [str; 19] = [LIMINE_CONF, MKINITCPIO_CONF, PACMAN_HOOK, TMPFILES_CONF, UDEV_RULE, LIBVIRT_HOOK, NTFS_MOUNT_HELPER, DISK_SCRIPT, DISK_SERVICE
+const ALLOWED: [str; 20] = [LIMINE_CONF, MKINITCPIO_CONF, PACMAN_HOOK, TMPFILES_CONF, UDEV_RULE, LIBVIRT_HOOK, CARD_HOOK, NTFS_MOUNT_HELPER, DISK_SCRIPT, DISK_SERVICE
     "/etc/conf.d/libvirt-guests", "/etc/default/libvirt-guests", "/etc/sysconfig/libvirt-guests", GRUB_SCRIPT, GRUB_DEFAULTS, INITRAMFS_MODULES, DRACUT_CONF
     "/boot/loader/entries/window-side-gpu.conf", "/boot/efi/loader/entries/window-side-gpu.conf", "/efi/loader/entries/window-side-gpu.conf"]
 
@@ -93,6 +95,9 @@ pub fn drive_rule(serial: str, group: str) -> SystemFile {
 
 /// Keeps a VM start and a Linux mount of the same volume apart. Both names are checked first, so they are safe in single quotes.
 pub fn mount_hook(domain: str, windows_uuid: str) -> SystemFile { runnable(LIBVIRT_HOOK, NTFS_HOOK_SH.replace("@DOMAIN@", domain).replace("@UUID@", windows_uuid)) }
+
+/// Refuses to take a card that Linux still uses. The name is checked first, so it is safe in single quotes.
+pub fn card_hook(domain: str) -> SystemFile { runnable(CARD_HOOK, GRAPHICS_HOOK_SH.replace("@DOMAIN@", domain)) }
 
 /// Partition mode: joins the boot image and the real Windows partition into one disk at boot.
 pub fn virtual_disk_files(part_uuid: str, windows_sectors: u64) -> Vec<SystemFile> {

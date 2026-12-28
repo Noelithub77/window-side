@@ -47,6 +47,8 @@ pub struct GpuConfig {
     audio_address: Option<str> = .None
     /// vendor:device IDs claimed by vfio-pci in the GPU boot profile.
     ids: Vec<str>
+    /// In a normal boot, Windows borrows the card while it runs, unless a monitor or a program needs it.
+    lend: bool = false
 }
 
 @derive(Eq, Show, std.Json)

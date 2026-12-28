@@ -58,6 +58,12 @@ fn fit_before_start(c: Config) needs { std.sys.Fs, std.sys.Process } fails { Pro
     let _ = virsh(["setmem", c.vm.name.clone(), "${share}M", "--config"]) catch { e => fail e.because("Could not set the memory for Windows.") }
 }
 
+/// For a lent card. It pins all the memory Windows could ever get, so that becomes no more than what fits.
+fn pin_what_fits(c: Config) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let share = share_at_start(free_memory() ?? c.vm.memory_mib + SPARE, c.vm.memory_mib)
+    let _ = virsh(["setmaxmem", c.vm.name.clone(), "${share}M", "--config"]) catch { e => fail e.because("Could not set the memory for Windows.") }
+}
+
 /// Moves memory between Linux and a running Windows when one side needs it. `used` is in MiB.
 pub fn balance_memory(domain: str, used: u64) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     let .Some(free) = free_memory() else { return }

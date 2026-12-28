@@ -114,7 +114,7 @@ pub enum Action {
     Look, Draft(Choices), Apply(Plan), Ask(Agent)
     StartFirstBoot, FinishFirstBoot
     Launch, Open, Stop, ForceStop, Restart(BootProfile)
-    Resolution(u64, u64), SetUpLookingGlass, AddPanel
+    Resolution(u64, u64), SetUpLookingGlass, AddPanel, Lend(bool)
     SavePassword(str), ForgetPassword, Appear(Appearance)
 }
 
@@ -170,6 +170,7 @@ pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
         .ForgetPassword => forget_password(c.windows.user)?
         .SetUpLookingGlass => { let _ = install_looking_glass(c)? }
         .AddPanel => { let _ = add_panel()? }
+        .Lend(on) => with_lending(c, on)?.save()?
         .StartFirstBoot => start_first_boot(c)?
         .FinishFirstBoot => { let _ = finish_first_boot(c)? }
         .Launch | .Look | .Draft(_) | .Apply(_) | .Ask(_) | .Appear(_) => {}
@@ -205,20 +206,22 @@ fn start_and_show(live: view std.sync.Shared<std.sync.Mutex<Live>>, c: Config, p
     // Without a viewer the card would leave Linux and there would be nothing to see.
     if profile == .Some(.Gpu) { let _ = viewer_program()? } else { require("virt-viewer")? }
     start_windows(c, profile)?
+    // The start may have lent the card.
+    let owner = boot_profile(c.gpu)
     // Without it the boot is only unseen, and the viewer is opened again at the end.
-    if !given_up(live) { let _ = try show_boot(c, profile) }
+    if !given_up(live) { let _ = try show_boot(c, owner) }
     if !reach(live, "Waiting for Windows") { return }
     wait_for_agent(c.vm.name, || given_up(live)) catch {
         e => {
             // A boot that never reaches the agent still needs a screen to diagnose it.
-            if !given_up(live) { show_boot(c, profile) catch { Problem { .. } => fail e } }
+            if !given_up(live) { show_boot(c, owner) catch { Problem { .. } => fail e } }
             fail e
         }
     }
     if !reach(live, "Signing in") { return }
     sign_in_after_start(c)
     if !reach(live, "Opening") { return }
-    finish_boot(c, profile)?
+    finish_boot(c, owner)?
 }
 
 /// Stops everything at once from its own task, since the action it interrupts may be waiting on Windows.
@@ -256,6 +259,7 @@ pub fn read_status() -> Status needs { std.sys.Env, std.sys.Fs, std.sys.Process 
         })
         boot_profile: boot_profile(c.gpu)
         looking_glass: state is .Running && (boot_profile(c.gpu) == .Some(.Gpu) || last_shown_in_looking_glass())
+        lending: lending_now(c, state)
         storage_error: if std.sys.Fs.exists(c.disk_link()) ?? false { .None } else { .Some("Windows disk not detected") }
     }
 }

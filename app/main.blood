@@ -31,9 +31,21 @@ pub fn main() -> u8 {
         while std.sys.Env.arg(args.len()) is .Some(word) { args.push(word) }
         // Background tasks may not touch the process environment, so everything reads one copy of it.
         provide { std.sys.Env.Fixed(std.sys.Env.snapshot()) } {
-            if args.len() > 0 { command_line(args) } else { start() }
+            if args.len() > 0 { command_line(args) } else if without_lent_card() is .Some(code) { code } else { start() }
         }
     }
+}
+
+/// A window that has only looked for graphics cards already holds the NVIDIA one, which then cannot be lent.
+/// So with lending on, the app runs once more with that driver hidden.
+priv fn without_lent_card() -> Option<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let found = Config.find() catch { Problem { .. } => return .None }
+    let .Some(c) = found else { return .None }
+    let .Some(gpu) = c.gpu else { return .None }
+    let hidden = "VK_LOADER_DRIVERS_DISABLE"
+    let mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    if !gpu.lend || pci_driver(gpu.address) != .Some("nvidia") || std.sys.Env.var(hidden) is .Some(_) || !exists(mesa) { return .None }
+    try { .Some(attached("env", ["$hidden=*nvidia*", "__EGL_VENDOR_LIBRARY_FILENAMES=$mesa", own_program()?])?) } catch { e => { std.sys.Stdio.eprintln("window-side: ${e.text}"); .None } }
 }
 
 priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {

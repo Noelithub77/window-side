@@ -48,7 +48,11 @@ fn run(a: Asked) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys
     if guest_command(name) { return run_guest(a, c)? }
     let profile = boot_profile(c.gpu)
     let domain = c.vm.name
-    if name == "status" { print(status_line(domain, profile))? }
+    if name == "status" {
+        let (state, _) = vm_state(domain)
+        let lending = lending_now(c, state)
+        print("${status_line(domain, profile)}${if lending.detail is .Some(said) { "\n$said" } else { "" }}${if lending.programs.len() > 4 { "\nIn the way: ${std.text.join(lending.programs, ", ")}" } else { "" }}")?
+    }
     else if name == "metrics" { return print_metrics(c, profile)? }
     else if name == "define" { setup_domain(c, profile)? }
     else if name == "start" {

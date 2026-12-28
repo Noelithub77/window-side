@@ -12,7 +12,7 @@ lists the options.
 ## State first
 
 ```sh
-ws status        # plain text: VM state and boot profile (normal or GPU)
+ws status        # plain text: VM state, boot profile (normal or GPU), and who has a lent card
 ws metrics       # JSON: status, cpu, memory, network, uptime, pending updates
 ```
 

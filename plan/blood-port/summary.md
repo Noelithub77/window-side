@@ -10,6 +10,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 - **Stopping, in place:** Open, Shut down and Force stop sit on the page. Force stop asks there, with Force stop and Continue; Escape continues. It is offered during a start and a shutdown too. It replaced the full pause and its large words. [chosen]
 - **Settings, welcome, setup, first boot:** keep the original look: icon tiles, pastel colours, cards. Only the main screen is a new design. [chosen]
 - **Graphics card owner:** a Linux/Windows switch on the landing only, not in settings. It asks once more before restarting. [chosen]
+- **Lending the card:** in a normal boot Windows can borrow the whole card while it runs (`gpu.lend`, off by default). A monitor on the card or a program using it always wins, and Windows then uses the virtual display. [chosen]
 
 ## Layout
 
@@ -22,6 +23,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 ## Open
 
 - Starting, signing in, opening Looking Glass, shutting down, taking its picture and moving 2 GB of memory out and back work on the real Windows. Never tried there: the app balancing memory by itself, and setup from the live window.
+- Lending has never moved a real card: only a sandbox with a pretend one (`tests/lend.sh`). Taking a healthy card from the NVIDIA driver and getting it back are unproven.
 - Screen readers: the window describes its controls, but the build leaves out the D-Bus bridge that would announce them.
 
 ## Ported
@@ -38,6 +40,9 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 ## How it runs
 
 - `app/vm/memory.blood` decides how much memory Windows gets: at the start what fits (4 GB up to the setting, leaving Linux 2 GB), then less when Linux has under 2 GB left and more when it has plenty. It only moves on a fresh reading, so never below what Windows uses. With the graphics card passed through it cannot move.
+- `app/vm/lend.blood` lends the card. `ws` looks first and names what is in the way; the root hook `window-side-graphics` looks again right before libvirt takes the card, because an NVIDIA driver in use would wait forever and only root sees every program. It also pauses NVIDIA's own services. libvirt gives the card back on every kind of stop. Any refusal or failure ends in a normal start; only a card that hangs for 90 seconds stops it.
+- While it is lent, `boot_profile` says GPU, so memory, readings and the viewer behave as in the GPU boot entry. All memory is pinned, so the start limits Windows to what fits.
+- Listing graphics cards already opens the NVIDIA one, so with lending on the app hides that driver from itself. Hyprland must not hold the card either, which turns off sockets wired to it for that login.
 - Force stop has its own task, so it works while a start or shutdown is waiting.
 - Black and nearly empty screens are never kept as the last picture.
 - The viewer opens right after power-on (`show_boot`). It shows the VM's plain screen over SPICE and changes to Looking Glass by itself once Windows' display is up (`finish_boot`). The console stands in where Looking Glass did not work last time. Checked with a firmware-only VM; the change-over during a real Windows start has not been seen yet.

@@ -4,7 +4,7 @@ namespace ws
 @derive(Copy, Eq, Show)
 pub enum VmState { Running, Stopped, Paused, Stopping, Unavailable }
 
-/// Which side of the boot menu this Linux session came from: who owns the graphics card.
+/// Who owns the graphics card: Windows in the GPU boot entry, or while a normal boot lends it.
 @derive(Copy, Eq, Show)
 pub enum BootProfile { Normal, Gpu }
 
@@ -17,6 +17,16 @@ pub struct FirstBoot { stage: FirstBootStage, storage_ready: Option<bool> = .Non
 
 @derive(Eq, Show)
 pub struct VmSummary { name: str, memory_mib: u64, vcpus: u64, gpu: Option<str> = .None, disk_mode: DiskMode = .Whole }
+
+/// What keeps the graphics card with Linux when Windows asks to borrow it.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Obstacle { Monitor, Program, Missing, Setup, Memory, Fault, Failed }
+
+/// Whether Windows borrows the card in a normal boot. `detail` is ready to show, both before a start and
+/// during the run; `programs` are all of those in the way.
+@derive(Eq, Show, std.Json)
+pub struct Lending { on: bool = false, lent: bool = false, blocked_by: Option<Obstacle> = .None, detail: Option<str> = .None, programs: Vec<str> = [] }
 
 @derive(Show)
 pub struct Status {
@@ -31,6 +41,7 @@ pub struct Status {
     credential_saved: Option<bool> = .None
     first_boot: Option<FirstBoot> = .None
     looking_glass: bool = false
+    lending: Lending = Lending {}
 }
 
 pub fn Status.live(s: Status) -> bool { s.state is .Running || s.state is .Paused }
