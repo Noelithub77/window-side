@@ -1,0 +1,55 @@
+/// libvirt through `virsh`.
+namespace ws
+
+const URI: str = "qemu:///system"
+
+pub fn virsh(args: [str]) -> str needs { std.sys.Process } fails { Problem } {
+    let full: Vec<str> = ["-c", URI]
+    for a in args { full.push(a.clone()) }
+    text("virsh", full)?
+}
+
+/// The VM's state and, when libvirt cannot say, a short reason people can act on.
+pub fn vm_state(domain: str) -> (VmState, Option<str>) needs { std.sys.Process } {
+    let raw = virsh(["domstate", domain.clone()]) catch { e => return (.Unavailable, .Some(unavailable_reason(e.text))) }
+    let state = state_of(raw)
+    (state, if state is .Unavailable { .Some("VM status unavailable") } else { .None })
+}
+
+fn state_of(raw: str) -> VmState {
+    let word = raw.trim()
+    if word == "running" { .Running } else if word == "shut off" { .Stopped } else if word == "paused" { .Paused } else if word == "in shutdown" { .Stopping } else { .Unavailable }
+}
+
+/// Sends one QEMU guest agent command and returns its `return` value.
+pub fn agent(domain: str, request: str, seconds: u64) -> std.json.Value needs { std.sys.Process } fails { Problem } {
+    let reply = virsh(["qemu-agent-command", domain.clone(), request.clone(), "--timeout", "$seconds"]) catch {
+        e => fail e.because("The Windows guest agent did not respond")
+    }
+    let doc = std.json.Value.parse(reply) catch { std.json.Bad { .. } => fail problem("The Windows guest agent sent invalid JSON") }
+    doc.get("return") catch { NotFound {} => .Null }
+}
+
+test "only libvirt's own words count as a known state" {
+    assert state_of("running\n") is .Running
+    assert state_of("shut off") is .Stopped
+    assert state_of("in shutdown") is .Stopping
+    assert state_of("crashed") is .Unavailable
+}
+
+/// Why libvirt could not be asked, in words for the window.
+fn unavailable_reason(error: str) -> str {
+    let e = error.lower()
+    let has = [("permission denied", 0u8), ("authentication failed", 0u8), ("not authorized", 0u8), ("access denied", 0u8), ("authorization requires", 0u8),
+        ("domain not found", 1u8), ("failed to get domain", 1u8), ("no such file or directory", 2u8), ("connection refused", 2u8), ("failed to connect", 2u8)]
+    for (needle, kind) in has {
+        if e.contains(needle) { return if kind == 0 { "No permission to manage VMs" } else if kind == 1 { "VM not defined" } else { "libvirt is not running" } }
+    }
+    "VM status unavailable"
+}
+
+test "a permission problem is not mistaken for a stopped libvirt" {
+    assert unavailable_reason("Failed to connect: Permission denied") == "No permission to manage VMs"
+    assert unavailable_reason("Failed to connect socket: No such file or directory") == "libvirt is not running"
+    assert unavailable_reason("Domain not found: no domain with matching name") == "VM not defined"
+}

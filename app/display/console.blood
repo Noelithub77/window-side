@@ -1,0 +1,20 @@
+/// The SPICE console, for first boot and whenever Looking Glass cannot show Windows.
+namespace ws
+
+pub fn open_console(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    require("virt-viewer")?
+    if !is_on(domain) { fail problem("Windows is not running.") }
+    let target = Target { program: "virt-viewer", classes: ["window-side", "virt-viewer"], name: .Some(domain.clone()) }
+    if raise(target) { return }
+    close(target)
+    // Shift+F12 reliably releases virt-viewer's pointer grab on Wayland.
+    let _ = text("setsid", ["-f", "virt-viewer", "--connect", URI, "--attach", "--class=window-side", "--name=window-side",
+        "--auto-resize=never", "--hotkeys=release-cursor=shift+f12", "--reconnect", "--wait", "--zoom=100", domain.clone()]) catch { e => fail e.because("Could not start virt-viewer") }
+    // Hyprland may open it on another workspace and tiled; bring it here full screen.
+    if desktop() is .Hyprland {
+        for _ in 0..30u64 {
+            if raise(target) { return }
+            std.tasks.sleep(std.time.millis(100)) catch { std.tasks.Cancelled {} => return }
+        }
+    }
+}

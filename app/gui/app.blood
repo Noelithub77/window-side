@@ -30,6 +30,13 @@ pub struct App {
     busy: Option<str> = .None
     pending: Option<Msg> = .None
     step: u64 = 48
+    /// Synthetic data: nothing here reaches the host.
+    fixture: bool = false
+    /// What the last button asked for, until the main loop hands it to the background task.
+    asked: Option<ws.Action> = .None
+    problem: Option<str> = .None
+    /// No answer from libvirt yet.
+    waiting: bool = false
     /// The newest picture of Windows, kept from the last session while it is off.
     picture: ui.ImageId = ui.ImageId.none()
     asleep: ui.ImageId = ui.ImageId.none()
@@ -38,7 +45,19 @@ pub struct App {
 pub fn App.fixture(scenario: str) -> Option<App> {
     let status = ws.fixture_status(scenario)?
     let samples: Vec<ws.Sample> = if status.live() { ws.fixture_history() } else { [] }
-    .Some(App { status, samples: move samples })
+    .Some(App { status, samples: move samples, fixture: true })
+}
+
+/// The real Windows, before the first answer from libvirt.
+pub fn App.live() -> App { App { status: ws.Status { configured: true }, samples: [], waiting: true } }
+
+/// Takes over what the background task last saw.
+pub fn App.accept(mut s: App, live: ws.Live) {
+    s.status = live.status.clone()
+    s.samples = live.history.samples.clone()
+    s.problem = live.problem.clone()
+    s.waiting = false
+    if !live.working { s.busy = .None }
 }
 
 pub fn App.latest(s: App) -> ws.Sample {
@@ -49,10 +68,13 @@ fn vital_value(v: Vital, s: ws.Sample) -> Option<f32> {
     match v { .Cpu => s.cpu, .Memory => s.memory, .Gpu => s.gpu, .Network => s.down }
 }
 
-fn App.start(mut s: App, label: str, move after: Msg, mut cmds: ui.Cmds<Msg>) {
+fn App.start(mut s: App, label: str, action: ws.Action, move after: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.busy is .Some(_) { return }
+    s.problem = .None
     s.busy = .Some(label.clone())
-    s.pending = .Some(move after)
     s.sheet = .None
+    if !s.fixture { s.asked = .Some(action); return }
+    s.pending = .Some(move after)
     cmds.after(std.time.millis(900), .Done)
 }
 
@@ -62,7 +84,7 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Pick(vital) => s.vital = vital
         .Open(sheet) => s.sheet = if s.sheet == sheet { .None } else { sheet }
         .Tick => {
-            if !s.status.live() { return }
+            if !s.fixture || !s.status.live() { return }
             s.step += 1
             if s.samples.len() >= 48 { let _ = s.samples.remove(0) catch { std.NotFound {} => return } }
             s.samples.push(ws.fixture_sample(s.step))
@@ -78,11 +100,11 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 _ => {}
             }
         }
-        .Launch => s.start("Starting", .Launch, mut cmds)
-        .Console => s.start("Opening", .Console, mut cmds)
-        .Stop => s.start("Shutting down", .Stop, mut cmds)
-        .ForceStop => s.start("Stopping", .Stop, mut cmds)
-        .Owner(profile) => s.start("Restarting", .Owner(profile), mut cmds)
+        .Launch => s.start("Starting", .Launch, .Launch, mut cmds)
+        .Console => s.start("Opening", .Open, .Console, mut cmds)
+        .Stop => s.start("Shutting down", .Stop, .Stop, mut cmds)
+        .ForceStop => s.start("Stopping", .ForceStop, .Stop, mut cmds)
+        .Owner(profile) => s.start("Restarting", .Restart(profile), .Owner(profile), mut cmds)
     }
 }
 

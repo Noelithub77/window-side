@@ -1,0 +1,35 @@
+/// The command line. Commands move here from the Rust app one group at a time.
+namespace ws
+
+/// Runs one command and returns its exit code. Only a failed lifecycle command also raises a notification.
+pub fn command_line(name: str, extra: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let result: Option<Problem> = try { run_command(name, extra)?; .None } catch { e => .Some(e) }
+    let .Some(p) = result else { return 0 }
+    std.sys.Stdio.eprintln("window-side: ${p.text}")
+    for lifecycle in ["define", "launch", "console", "stop", "force-stop"] { if name == lifecycle { notify(.Critical, p.text) } }
+    1
+}
+
+fn run_command(name: str, extra: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    if extra is .Some(word) { fail Problem { text: "Unexpected argument: $word" } }
+    let .Some(c) = Config.find()? else { fail Problem { text: "Missing configuration: ${config_path()}. Run ws setup first." } }
+    let profile = boot_profile(c.gpu)
+    if name == "status" { print(status_line(c.vm.name, profile))? }
+    else if name == "define" { setup_domain(c, profile)? }
+    else if name == "launch" { perform(.Launch)? }
+    else if name == "console" { perform(.Open)? }
+    else if name == "stop" { perform(.Stop)? }
+    else if name == "force-stop" { perform(.ForceStop)? }
+    else { fail Problem { text: "The Blood app does not have `ws $name` yet." } }
+}
+
+fn print(line: str) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out("$line\n") catch { e => fail io_problem("Could not print", e) }
+}
+
+fn status_line(domain: str, profile: Option<BootProfile>) -> str needs { std.sys.Process } {
+    let printed = virsh(["domstate", domain.clone()]) catch { Problem { .. } => "" }
+    let state = printed.split("\n")[0].lower()
+    let entry = match profile { .Some(.Gpu) => "gpu", .Some(.Normal) => "normal", .None => "unknown" }
+    "window-side: ${if state == "" { "not configured" } else { state }} (boot profile: $entry)"
+}

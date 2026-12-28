@@ -1,0 +1,130 @@
+/// The host's monitors on Hyprland, KDE and GNOME: how fast and how large they draw.
+namespace ws
+
+@derive(Copy, Eq, Show)
+pub enum Desktop { Hyprland, Kde, Gnome, Other }
+
+pub fn desktop() -> Desktop needs { std.sys.Env } {
+    if std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") is .Some(_) { return .Hyprland }
+    for name in (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").lower().split(":") {
+        if name == "kde" { return .Kde }
+        if name == "gnome" { return .Gnome }
+    }
+    .Other
+}
+
+@derive(Copy, Eq, Show)
+struct Monitor { rate: f64, scale: f64, main: bool }
+
+fn monitors() -> Vec<Monitor> needs { std.sys.Env, std.sys.Process } {
+    match desktop() {
+        .Hyprland => hyprland_monitors(json_from("hyprctl", ["monitors", "-j"]) ?? .Null)
+        .Kde => kde_monitors(json_from("kscreen-doctor", ["-j"]) ?? .Null)
+        .Gnome => gnome_monitors(json_from("busctl", ["--user", "--json=short", "call", "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", "GetCurrentState"]) ?? .Null)
+        .Other => []
+    }
+}
+
+fn hyprland_monitors(v: std.json.Value) -> Vec<Monitor> {
+    let out: Vec<Monitor> = []
+    for m in items(v) { out.push(Monitor { rate: number(m, "refreshRate") ?? 0.0, scale: number(m, "scale") ?? 0.0, main: yes(m, "focused") }) }
+    out
+}
+
+fn kde_monitors(v: std.json.Value) -> Vec<Monitor> {
+    let out: Vec<Monitor> = []
+    for o in items(field(v, "outputs") ?? .Null) {
+        if !yes(o, "enabled") { continue }
+        let rate: f64 = 0.0
+        for mode in items(field(o, "modes") ?? .Null) {
+            if word(mode, "id") == word(o, "currentModeId") { rate = number(mode, "refreshRate") ?? 0.0 }
+        }
+        out.push(Monitor { rate, scale: number(o, "scale") ?? 0.0, main: number(o, "priority") == .Some(1.0) })
+    }
+    out
+}
+
+/// Mutter answers `(serial, monitors, logical monitors, properties)`. A mode keeps its rate fourth and
+/// its flags last; a logical monitor keeps its scale third and whether it is primary fifth.
+fn gnome_monitors(v: std.json.Value) -> Vec<Monitor> {
+    let out: Vec<Monitor> = []
+    let data = items(field(v, "data") ?? .Null)
+    if data.len() < 3 { return out }
+    for m in items(data[1]) {
+        let parts = items(m)
+        if parts.len() < 2 { continue }
+        for mode in items(parts[1]) {
+            let p = items(mode)
+            if p.len() >= 7 && yes(field(p[6], "is-current") ?? .Null, "data") { out.push(Monitor { rate: p[3].as_f64() ?? 0.0, scale: 0.0, main: false }) }
+        }
+    }
+    for l in items(data[2]) {
+        let p = items(l)
+        if p.len() >= 5 { out.push(Monitor { rate: 0.0, scale: p[2].as_f64() ?? 0.0, main: p[4] is .Bool { value: true } }) }
+    }
+    out
+}
+
+fn fastest(all: Vec<Monitor>) -> f64 {
+    let best: f64 = 0.0
+    for m in all { best = std.num.max<f64>(best, m.rate) }
+    if best > 0.0 { best } else { 60.0 }
+}
+
+/// Scale of the main monitor, else of the first that reports one.
+fn main_scale(all: Vec<Monitor>) -> f64 {
+    let found: f64 = 0.0
+    for m in all {
+        if m.scale <= 0.0 { continue }
+        if m.main { return m.scale }
+        if found == 0.0 { found = m.scale }
+    }
+    if found > 0.0 { found } else { 1.0 }
+}
+
+/// The fastest monitor's rate as Windows expects it, such as `165.003`.
+pub fn refresh_rate() -> str needs { std.sys.Env, std.sys.Process } { thousandths(fastest(monitors())) }
+
+fn thousandths(rate: f64) -> str {
+    let n = (rate * 1000.0 + 0.5).to_u64()
+    let rest = "${n % 1000}"
+    "${n / 1000}.${if rest.len() == 1 { "00" } else if rest.len() == 2 { "0" } else { "" }}$rest"
+}
+
+/// The main monitor's scale as the closest step Windows offers.
+pub fn windows_scale() -> u64 needs { std.sys.Env, std.sys.Process } { nearest_scale(main_scale(monitors())) }
+
+fn nearest_scale(scale: f64) -> u64 {
+    let steps: [u64; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500]
+    let best = steps[0]
+    for step in steps {
+        if std.f64.abs(step.to_f64() - scale * 100.0) < std.f64.abs(best.to_f64() - scale * 100.0) { best = step }
+    }
+    best
+}
+
+test "the host scale snaps to a step Windows has" {
+    assert nearest_scale(1.0) == 100 && nearest_scale(1.333) == 125 && nearest_scale(1.6) == 150 && nearest_scale(8.0) == 500
+}
+
+test "rates keep three digits after the point" {
+    assert thousandths(165.003) == "165.003" && thousandths(60.0) == "60.000" && thousandths(59.951) == "59.951"
+}
+
+test "KDE counts only the current mode of outputs that are on" {
+    let v = std.json.Value.parse(r#"{"outputs": [
+        {"enabled": true, "priority": 2, "scale": 1.0, "currentModeId": "2", "modes": [{"id": "1", "refreshRate": 60.0}, {"id": "2", "refreshRate": 143.98}]},
+        {"enabled": true, "priority": 1, "scale": 1.5, "currentModeId": "1", "modes": [{"id": "1", "refreshRate": 60.0}]},
+        {"enabled": false, "currentModeId": "1", "modes": [{"id": "1", "refreshRate": 240.0}]}]}"#)?
+    assert fastest(kde_monitors(v)) == 143.98
+    assert main_scale(kde_monitors(v)) == 1.5
+}
+
+test "GNOME counts only the mode Mutter marks current" {
+    let v = std.json.Value.parse(r#"{"type": "x", "data": [7, [[["DP-1", "a", "b", "c"], [
+        ["m1", 1920, 1080, 240.0, 1.0, [1.0], {}],
+        ["m2", 2560, 1440, 119.88, 1.0, [1.0], {"is-current": {"type": "b", "data": true}}]], {}]],
+        [[0, 0, 1.0, 0, false, [], {}], [0, 0, 1.25, 0, true, [], {}]], {}]}"#)?
+    assert fastest(gnome_monitors(v)) == 119.88
+    assert main_scale(gnome_monitors(v)) == 1.25
+}

@@ -9,9 +9,6 @@ pub enum VmState { Running, Stopped, Paused, Stopping, Unavailable }
 pub enum BootProfile { Normal, Gpu }
 
 @derive(Copy, Eq, Show)
-pub enum DiskMode { Whole, Partition }
-
-@derive(Copy, Eq, Show)
 pub enum FirstBootStage { Start, Drivers, SignIn, Ready, GpuBoot, Complete }
 
 @derive(Copy, Eq, Show)

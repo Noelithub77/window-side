@@ -1,0 +1,30 @@
+/// Which boot entry this Linux session came from: the GPU one hands the card to vfio-pci for Windows.
+namespace ws
+
+pub fn boot_profile(gpu: Option<GpuConfig>) -> Option<BootProfile> needs { std.sys.Fs } {
+    let line = std.sys.Fs.read_text("/proc/cmdline") catch { _ => return .None }
+    profile_from(line, gpu)
+}
+
+fn profile_from(cmdline: str, gpu: Option<GpuConfig>) -> Option<BootProfile> {
+    if cmdline.trim() == "" { return .None }
+    let .Some(card) = gpu else { return .Some(.Normal) }
+    if card.ids.len() == 0 { return .Some(.Normal) }
+    for id in card.ids {
+        let claimed = false
+        for token in cmdline.trim().split(" ") {
+            if !token.starts_with("vfio-pci.ids=") { continue }
+            for one in token.replace("vfio-pci.ids=", "").split(",") { if one == id { claimed = true } }
+        }
+        if !claimed { return .Some(.Normal) }
+    }
+    .Some(.Gpu)
+}
+
+test "the GPU profile needs every function of the card claimed" {
+    let card = GpuConfig { address: "0000:01:00.0", ids: ["10de:28a0", "10de:22be"] }
+    assert profile_from("root=x vfio-pci.ids=10de:28a0,10de:22be quiet", .Some(card.clone())) == .Some(.Gpu)
+    assert profile_from("root=x vfio-pci.ids=10de:28a0", .Some(card.clone())) == .Some(.Normal)
+    assert profile_from("root=x", .None) == .Some(.Normal)
+    assert profile_from("", .Some(card)) is .None
+}

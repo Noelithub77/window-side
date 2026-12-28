@@ -1,0 +1,20 @@
+/// Reading JSON other programs print, where any part may be missing.
+namespace ws
+
+pub fn field(v: std.json.Value, key: str) -> Option<std.json.Value> { .Some(v.get(key) catch { NotFound {} => return .None }) }
+pub fn number(v: std.json.Value, key: str) -> Option<f64> { field(v, key)?.as_f64() }
+pub fn word(v: std.json.Value, key: str) -> str { match field(v, key) { .Some(f) => (f.as_str() ?? "").clone(), .None => "" } }
+pub fn yes(v: std.json.Value, key: str) -> bool { field(v, key) is .Some(.Bool { value: true }) }
+
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if !v.is_array() { return out }
+    for i in 0..v.len() { out.push(v.at(i) catch { NotFound {} => return out }) }
+    out
+}
+
+/// The JSON a program prints, or `.None` when it is missing, fails or prints something else.
+pub fn json_from(program: str, args: [str]) -> Option<std.json.Value> needs { std.sys.Process } {
+    let printed = text(program, args) catch { Problem { .. } => return .None }
+    .Some(std.json.Value.parse(printed) catch { std.json.Bad { .. } => return .None })
+}

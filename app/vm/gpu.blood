@@ -1,0 +1,92 @@
+/// The graphics card on the host: whether it can be, and is, handed to Windows.
+namespace ws
+
+fn pci_device(address: str) -> str { "/sys/bus/pci/devices/$address" }
+
+pub fn pci_driver(address: str) -> Option<str> needs { std.sys.Fs } {
+    let target = std.sys.Fs.read_link("${pci_device(address)}/driver") catch { std.sys.IoError { .. } => return .None }
+    let parts = target.split("/")
+    .Some(parts[parts.len() - 1].clone())
+}
+
+fn GpuConfig.functions(gpu: GpuConfig) -> Vec<str> {
+    let out: Vec<str> = [gpu.address.clone()]
+    if gpu.audio_address is .Some(audio) { out.push(audio.clone()) }
+    out
+}
+
+/// The card can only be passed through when its IOMMU group holds nothing else.
+pub fn verify_gpu_topology(gpu: GpuConfig) needs { std.sys.Fs } fails { Problem } {
+    let device = pci_device(gpu.address)
+    let members = std.sys.Fs.list("$device/iommu_group/devices") catch { std.sys.IoError { .. } => fail problem("The GPU does not have an available IOMMU group.") }
+    let functions = gpu.functions()
+    let present: u64 = 0
+    for member in members {
+        let ours = false
+        for f in functions { if f == member.name { ours = true } }
+        if ours { present += 1; continue }
+        // PCIe bridges may share the group; vfio leaves them to the host.
+        let class = std.sys.Fs.read_text("${pci_device(member.name)}/class") ?? ""
+        if !class.starts_with("0x0604") { fail problem("The GPU IOMMU group is not isolated to its graphics and audio functions.") }
+    }
+    if present != functions.len() { fail problem("The GPU IOMMU group is not isolated to its graphics and audio functions.") }
+    if !(std.sys.Fs.exists("$device/reset") ?? false) { fail problem("The GPU does not expose a PCI reset interface.") }
+}
+
+pub fn verify_gpu_claimed(gpu: GpuConfig) needs { std.sys.Fs } fails { Problem } {
+    let functions = gpu.functions()
+    for i in 0..functions.len() {
+        let role = if i == 0 { "graphics" } else { "audio" }
+        if pci_driver(functions[i]) != .Some("vfio-pci") {
+            fail Problem { text: "The GPU boot profile is active, but the GPU $role function is not bound to vfio-pci." }
+        }
+    }
+}
+
+/// `domain:bus:slot.function` in lowercase hex, split into its four parts.
+fn pci_parts(address: str) -> Option<Vec<str>> {
+    let parts: Vec<str> = []
+    for p in address.replace(".", ":").split(":") { parts.push(p.clone()) }
+    if parts.len() != 4 || address.len() != 12 { return .None }
+    let widths: [u64; 4] = [4, 2, 2, 1]
+    for i in 0..4u64 {
+        if parts[i].len() != widths[i] { return .None }
+        for b in std.bytes.of_str(parts[i]) {
+            if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return .None }
+        }
+    }
+    if address != "${parts[0]}:${parts[1]}:${parts[2]}.${parts[3]}" || std.bytes.of_str(parts[3])[0] > '7' { return .None }
+    .Some(parts)
+}
+
+pub fn valid_pci_address(address: str) -> bool { pci_parts(address) is .Some(_) }
+
+/// Hostdev XML that libvirt attaches for one PCI function.
+pub fn hostdev_xml(address: str) -> str fails { Problem } {
+    let .Some(p) = pci_parts(address) else { fail Problem { text: "Invalid PCI address: $address" } }
+    "<hostdev mode=\"subsystem\" type=\"pci\" managed=\"yes\">\n  <source>\n    <address domain=\"0x${p[0]}\" bus=\"0x${p[1]}\" slot=\"0x${p[2]}\" function=\"0x${p[3]}\"/>\n  </source>\n</hostdev>\n"
+}
+
+test "only a whole PCI address reaches libvirt" {
+    let xml = hostdev_xml("0000:01:00.1")?
+    assert xml.contains("domain=\"0x0000\" bus=\"0x01\" slot=\"0x00\" function=\"0x1\"")
+    for bad in ["01:00", "0000:01:00.8", "0000:01:00:1", "0000:01:00.1\"/>", "0000:0G:00.1", ""] { assert !valid_pci_address(bad) }
+}
+
+test "a card that shares its group with another device is refused, a bridge is not" {
+    provide { std.sys.MemFs() } {
+        let card = GpuConfig { address: "0000:01:00.0", audio_address: .Some("0000:01:00.1"), ids: [] }
+        let group = "/sys/bus/pci/devices/0000:01:00.0/iommu_group/devices"
+        std.sys.Fs.make_dir_all(group)?
+        std.sys.write_text("/sys/bus/pci/devices/0000:01:00.0/reset", "")?
+        std.sys.write_text("$group/0000:01:00.0", "")?
+        assert (try { verify_gpu_topology(card)?; true } catch { Problem { .. } => false }) == false
+        std.sys.write_text("$group/0000:01:00.1", "")?
+        verify_gpu_topology(card)?
+        std.sys.write_text("$group/0000:00:01.0", "")?
+        assert (try { verify_gpu_topology(card)?; true } catch { Problem { .. } => false }) == false
+        std.sys.Fs.make_dir_all("/sys/bus/pci/devices/0000:00:01.0")?
+        std.sys.write_text("/sys/bus/pci/devices/0000:00:01.0/class", "0x060400\n")?
+        verify_gpu_topology(card)?
+    }
+}

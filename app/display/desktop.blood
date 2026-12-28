@@ -1,0 +1,109 @@
+/// Windows that ws opens on the running desktop: finding, raising and closing them.
+namespace ws
+
+/// A program ws opens, its window classes and, for a VM viewer, the VM name in its title and arguments.
+pub struct Target { program: str, classes: Vec<str>, name: Option<str> = .None }
+
+/// Brings an open window forward. False when none is open or this desktop cannot raise it.
+pub fn raise(t: Target) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match desktop() {
+        .Hyprland => raise_on_hyprland(t)
+        .Kde => processes(t).len() > 0 && (try { raise_on_kde(t)?; true } catch { Problem { .. } => false })
+        _ => false
+    }
+}
+
+/// Closes windows that could not be raised, so a fresh one opens in front.
+pub fn close(t: Target) needs { std.sys.Fs, std.sys.Process } {
+    for pid in processes(t) { let _ = output("kill", [pid.clone()]) catch { Problem { .. } => continue } }
+}
+
+/// This user's processes running the target; only their own `exe` link can be read.
+fn processes(t: Target) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let all = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => return found }
+    for entry in all {
+        let _ = std.num.parse_u64(entry.name) catch { _ => continue }
+        let exe = std.sys.Fs.read_link("/proc/${entry.name}/exe") catch { std.sys.IoError { .. } => continue }
+        // The viewer rewrites its title with its connection state, so the program file decides.
+        if !exe.replace(" (deleted)", "").ends_with("/${t.program}") { continue }
+        if t.name is .Some(name) {
+            let line = std.sys.Fs.read_text("/proc/${entry.name}/cmdline") ?? ""
+            let named = false
+            for a in line.split("\0") { if a == name { named = true } }
+            if !named { continue }
+        }
+        found.push(entry.name.clone())
+    }
+    found
+}
+
+fn Target.owns(t: Target, client: std.json.Value) -> bool {
+    let class = word(client, "class")
+    let known = false
+    for c in t.classes { if c == class { known = true } }
+    known && (match t.name { .Some(name) => word(client, "title").contains(name), .None => true })
+}
+
+/// Brings the window to the workspace in use rather than sending the person elsewhere.
+fn raise_on_hyprland(t: Target) -> bool needs { std.sys.Process } {
+    for client in items(json_from("hyprctl", ["clients", "-j"]) ?? .Null) {
+        if !t.owns(client) { continue }
+        let window = "address:${word(client, "address")}"
+        if number(json_from("hyprctl", ["activeworkspace", "-j"]) ?? .Null, "id") is .Some(id) {
+            dispatch("hl.dsp.window.move({ workspace = \"${id.to_i64()}\", window = \"$window\" })")
+        }
+        dispatch("hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = \"set\", window = \"$window\" })")
+        dispatch("hl.dsp.focus({ window = \"$window\" })")
+        return true
+    }
+    false
+}
+
+fn dispatch(action: str) needs { std.sys.Process } {
+    let _ = output("hyprctl", ["eval", "hl.dispatch($action)"]) catch { Problem { .. } => return }
+}
+
+/// Restores the first matching window onto the current desktop, on Plasma 5 and 6.
+fn kwin_script(t: Target) -> str {
+    let name = match t.name { .Some(n) => std.json.encode(n), .None => "null" }
+    "const classes = ${std.json.encode(t.classes)}; const name = $name;
+const plasma6 = typeof workspace.windowList === \"function\";
+for (const window of plasma6 ? workspace.windowList() : workspace.clientList()) {
+  if (!classes.includes(String(window.resourceClass)) || (name !== null && !window.caption.includes(name))) continue;
+  window.minimized = false;
+  if (plasma6) { window.desktops = [workspace.currentDesktop]; workspace.activeWindow = window; }
+  else { window.desktop = workspace.currentDesktop; workspace.activeClient = window; }
+  break;
+}
+"
+}
+
+fn kwin(rest: [str]) -> Vec<str> {
+    let all: Vec<str> = ["--user", "--json=short", "call", "org.kde.KWin"]
+    for a in rest { all.push(a.clone()) }
+    all
+}
+
+fn raise_on_kde(t: Target) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let folder = cache_dir()
+    let path = "$folder/kwin-raise.js"
+    try { std.sys.Fs.make_dir_all(folder)?; std.sys.write_text(path, kwin_script(t))? } catch { e => fail io_problem("Could not write $path", e) }
+    // KWin reads the file after `run` returns, so the previous run is unloaded here, not right after it.
+    let _ = output("busctl", kwin(["/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s", "window-side-raise"]))?
+    let .Some(reply) = json_from("busctl", kwin(["/Scripting", "org.kde.kwin.Scripting", "loadScript", "ss", path, "window-side-raise"])) else { fail problem("KWin did not load the script") }
+    let ids = items(field(reply, "data") ?? .Null)
+    if ids.len() == 0 { fail problem("KWin did not load the script") }
+    let _ = text("busctl", kwin(["/Scripting/Script${(ids[0].as_f64() ?? 0.0).to_i64()}", "org.kde.kwin.Script", "run"]))?
+}
+
+test "a VM name cannot break out of the KWin script" {
+    let script = kwin_script(Target { program: "virt-viewer", classes: ["window-side", "virt-viewer"], name: .Some("win\"11") })
+    assert script.contains(r#"const classes = ["window-side","virt-viewer"]; const name = "win\"11";"#)
+}
+
+test "another VM's viewer is not mistaken for ours" {
+    let t = Target { program: "virt-viewer", classes: ["virt-viewer"], name: .Some("window-side") }
+    assert t.owns(std.json.Value.parse(r#"{"class": "virt-viewer", "title": "window-side (1) - Virt Viewer"}"#)?)
+    assert !t.owns(std.json.Value.parse(r#"{"class": "virt-viewer", "title": "debian"}"#)?)
+}

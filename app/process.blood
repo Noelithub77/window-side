@@ -1,0 +1,41 @@
+/// Running other programs. Secrets go through standard input, never the argument list.
+namespace ws
+
+pub fn command(program: str, args: [str]) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+/// The finished program, whatever its exit code.
+pub fn output(program: str, args: [str]) -> std.sys.Output needs { std.sys.Process } fails { Problem } {
+    try { std.sys.Process.run_status(command(program, args))? } catch { e => fail io_problem("Could not run $program", e) }
+}
+
+pub fn succeeded(out: std.sys.Output) -> bool { out.status == .Code { code: 0u8 } }
+
+/// Standard output of a program that must succeed; its error text becomes the failure.
+pub fn text(program: str, args: [str]) -> str needs { std.sys.Process } fails { Problem } {
+    let out = output(program, args)?
+    if succeeded(out) { return out.stdout }
+    let why = out.stderr.trim()
+    if why != "" { fail problem(why) }
+    match out.status {
+        .Code { code } => fail Problem { text: "$program exited with exit status: $code" }
+        _ => fail Problem { text: "$program was stopped" }
+    }
+}
+
+/// Finds `program` on `PATH`, as a file that may be run.
+pub fn has_command(program: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        let real = std.sys.Fs.resolve("$dir/$program") catch { std.sys.IoError { .. } => continue }
+        let found = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => continue }
+        if found.kind is .File && (found.mode & 0o111u16) != 0u16 { return true }
+    }
+    false
+}
+
+pub fn require(program: str) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if !has_command(program) { fail Problem { text: "Required command is missing: $program" } }
+}

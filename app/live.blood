@@ -1,0 +1,118 @@
+/// The real Windows, watched from a background task so the window never waits on libvirt.
+namespace ws
+
+/// What the watcher last saw. `seen` moves on whenever there is something new to draw.
+pub struct Live {
+    status: Status = unconfigured()
+    history: History = History {}
+    seen: u64 = 0
+    /// An action is running, or why the last one failed.
+    working: bool = false
+    problem: Option<str> = .None
+}
+
+pub fn unconfigured() -> Status { Status { unavailable_reason: .Some("Windows is not configured") } }
+
+/// Reads the state every two seconds until `stop` is cancelled.
+pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.CancelToken) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        let status = read_status()
+        let reading: Option<Snapshot> = .None
+        if status.vm is .Some(vm) && status.state is .Running {
+            reading = try { .Some(read_guest(vm.name)?) } catch { Problem { .. } => .None }
+        }
+        let at = std.sys.Clock.now().to_f64() / 1e9
+        live.with_mutex { mut l => l.accept(status, reading, at) }
+        if stop.wait_timeout(2_000_000_000) { return }
+    }
+}
+
+fn Live.accept(mut l: Live, status: Status, reading: Option<Snapshot>, at: f64) {
+    l.status = status.clone()
+    match reading {
+        .Some(r) => {
+            l.status.uptime_seconds = .Some(r.uptime_seconds.to_u64())
+            l.status.processes = .Some(r.process_count.to_u64())
+            l.history.record(r, at)
+        }
+        // A stopped Windows starts its next session with an empty graph.
+        .None => if !status.live() { l.history = History {} }
+    }
+    l.seen += 1
+}
+
+/// What a button asks for.
+@derive(Copy, Eq, Show)
+pub enum Action { Launch, Open, Stop, ForceStop, Restart(BootProfile) }
+
+/// Runs one action at a time until the channel closes.
+pub fn act(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let action = asked.recv() catch { std.sync.ChannelClosed {} => return }
+        let problem: Option<str> = try { perform(action)?; .None } catch { e => .Some(e.text) }
+        if problem is .Some(text) { notify(.Critical, text) }
+        let status = read_status()
+        live.with_mutex { mut l =>
+            l.status = status.clone()
+            l.problem = problem.clone()
+            l.working = false
+            l.seen += 1
+        }
+    }
+}
+
+pub fn perform(action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let .Some(c) = Config.find()? else { fail problem("Windows is not configured") }
+    let profile = boot_profile(c.gpu)
+    match action {
+        .Launch => launch(c, profile)?
+        .Open => show_windows(c, profile)?
+        .Stop => stop_windows(c.vm.name)?
+        .ForceStop => force_stop_windows(c.vm.name)?
+        .Restart(_) => fail problem("Restarting into the other boot entry is not in the Blood app yet. Use ws reboot.")
+    }
+}
+
+/// Starts Windows, waits for it and opens it.
+fn launch(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    // Without a viewer the card would leave Linux and there would be nothing to see.
+    if profile == .Some(.Gpu) { let _ = viewer_program()? } else { require("virt-viewer")? }
+    start_windows(c, profile)?
+    wait_for_agent(c.vm.name) catch {
+        e => {
+            // A boot that never reaches the agent still needs a screen to diagnose it.
+            if profile != .Some(.Gpu) { open_console(c.vm.name) catch { Problem { .. } => fail e } }
+            fail e
+        }
+    }
+    show_windows(c, profile)?
+    notify(.Normal, "Windows is running. Closing the viewer will not stop it.")
+}
+
+/// Everything the host alone can tell; guest readings are added once Windows answers.
+pub fn read_status() -> Status needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let found = Config.find() catch { e => return Status { configured: true, unavailable_reason: .Some(e.text) } }
+    let .Some(c) = found else { return unconfigured() }
+    let (state, unavailable_reason) = vm_state(c.vm.name)
+    Status {
+        configured: true, state, unavailable_reason
+        vm: .Some(VmSummary {
+            name: c.vm.name.clone(), memory_mib: c.vm.memory_mib, vcpus: c.vm.vcpus, disk_mode: c.disk.mode
+            gpu: match c.gpu { .Some(g) => .Some(g.address.clone()), .None => .None }
+        })
+        boot_profile: boot_profile(c.gpu)
+        looking_glass: state is .Running && (boot_profile(c.gpu) == .Some(.Gpu) || last_shown_in_looking_glass())
+        storage_error: if std.sys.Fs.exists(c.disk_link()) ?? false { .None } else { .Some("Windows disk not detected") }
+    }
+}
+
+test "a stopped Windows clears the graph, a missed reading keeps it" {
+    let l = Live {}
+    let on = Status { state: .Running }
+    l.accept(on, .Some(sample_snapshot(.None)), 1.0)
+    l.accept(on, .None, 3.0)
+    assert l.history.samples.len() == 1
+    assert l.status.uptime_seconds is .None
+    l.accept(Status { state: .Stopped }, .None, 5.0)
+    assert l.history.samples.len() == 0
+}

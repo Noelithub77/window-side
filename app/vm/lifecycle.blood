@@ -1,0 +1,186 @@
+/// Starting and stopping Windows. Every start proves first that the disk and the card are the configured ones.
+namespace ws
+
+pub fn domain_file() -> str needs { std.sys.Env } { "${config_dir()}/domain.xml" }
+
+fn VmState.on(s: VmState) -> bool { s is .Running || s is .Paused || s is .Stopping }
+
+fn is_on(domain: str) -> bool needs { std.sys.Process } {
+    let (state, _) = vm_state(domain)
+    state.on()
+}
+
+fn verify_host(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let file = domain_file()
+    if !(std.sys.Fs.exists(file) ?? false) { fail Problem { text: "Missing configuration: $file" } }
+    let kvm = std.sys.Fs.open("/dev/kvm", .ReadWrite) catch { std.sys.IoError { .. } => fail problem("KVM is unavailable to the current user.") }
+    std.sys.Fs.close_quiet(move kvm)
+    let disk = std.sys.Fs.resolve(c.disk_link()) catch {
+        _ => fail match c.disk.mode {
+            .Whole => Problem { text: "The configured Windows disk ${c.disk.id} was not found." }
+            .Partition => problem("The Windows virtual disk is not assembled. Check window-side-disk.service.")
+        }
+    }
+    if !disk.starts_with("/dev/") { fail Problem { text: "The Windows disk resolved to an unexpected device: $disk" } }
+    let host = std.sys.Fs.resolve(c.host_device()) catch { std.sys.IoError { .. } => fail problem("The Windows partition was not found.") }
+    if !has_uuid(text("lsblk", ["-nrpo", "UUID", host])?, c.disk.windows_partition_uuid) {
+        fail problem("The Windows partition identity does not match the configured disk.")
+    }
+    if c.gpu is .Some(gpu) {
+        verify_gpu_topology(gpu)?
+        if profile == .Some(.Gpu) { verify_gpu_claimed(gpu)? }
+    }
+    if profile is .None { fail problem("The current boot profile could not be identified. Reboot Linux before starting Windows.") }
+}
+
+fn has_uuid(listing: str, uuid: str) -> bool {
+    if uuid == "" { return false }
+    for line in listing.split("\n") { if line.trim().lower() == uuid.lower() { return true } }
+    false
+}
+
+fn ensure_network() needs { std.sys.Process } fails { Problem } {
+    let info = virsh(["net-info", "default"]) catch { e => fail e.because("The default libvirt network is missing. Reinstall libvirt to restore it.") }
+    if !says_yes(info, "Active:") {
+        let _ = virsh(["net-start", "default"]) catch { e => fail e.because("Could not start the default VM network.") }
+    }
+    if !says_yes(info, "Autostart:") {
+        let _ = virsh(["net-autostart", "default"]) catch { e => fail e.because("Could not enable the default VM network.") }
+    }
+}
+
+fn says_yes(info: str, name: str) -> bool {
+    for line in info.split("\n") { if line.starts_with(name) { return line.replace(name, "").trim() == "yes" } }
+    false
+}
+
+/// Checks the host, then redefines the domain from its file, which stays the source of truth.
+pub fn setup_domain(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    require("virsh")?
+    verify_host(c, profile)?
+    ensure_network()?
+    let path = domain_file()
+    let current = std.sys.Fs.read_text(path) catch { _ => fail problem("Could not read the libvirt domain configuration.") }
+    let upgraded = current.replace("<listen type=\"none\"/>", "<listen type=\"socket\" socket=\"$SPICE_SOCKET\"/>")
+    if upgraded != current {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(upgraded)) catch { e => fail io_problem("Could not update the libvirt domain configuration", e) }
+    }
+    let _ = virsh(["define", "--validate", path]) catch { e => fail e.because("The libvirt domain configuration is invalid.") }
+    let _ = virsh(["autostart", c.vm.name.clone(), "--disable"]) catch { e => fail e.because("Could not disable automatic Windows startup.") }
+}
+
+/// Linux must not hold any Windows partition open while the VM writes to it.
+fn unmount_windows_disk(c: Config) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let disk = std.sys.Fs.resolve(c.host_device()) catch { e => fail io_problem("The Windows partition was not found", e) }
+    for (device, target) in mounted(disk)? {
+        let _ = text("udisksctl", ["unmount", "-b", device.clone()]) catch {
+            e => fail e.because("Could not unmount $target. Close files using the Windows drive and try again.")
+        }
+    }
+    let left = mounted(disk)?
+    if left.len() > 0 { fail Problem { text: "The Windows disk is still mounted at ${left[0].1}." } }
+}
+
+/// Each mounted device on `disk` and where it is mounted.
+fn mounted(disk: str) -> Vec<(str, str)> needs { std.sys.Process } fails { Problem } {
+    let out: Vec<(str, str)> = []
+    for device in text("lsblk", ["-nrpo", "NAME", disk.clone()])?.split("\n") {
+        if device.trim() == "" { continue }
+        let found = output("findmnt", ["-rn", "-S", device.clone(), "-o", "TARGET"])?
+        let target = found.stdout.split("\n")[0].clone()
+        if target != "" { out.push((device.clone(), target)) }
+    }
+    out
+}
+
+fn attach_gpu(c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let .Some(gpu) = c.gpu else { return }
+    let attached: Vec<str> = []
+    for address in gpu.functions() {
+        let file = "${state_dir()}/gpu-hostdev-${attached.len()}.xml"
+        let xml = hostdev_xml(address)?
+        std.sys.write_text(file, xml) catch { e => fail io_problem("Could not write $file", e) }
+        let _ = virsh(["attach-device", c.vm.name.clone(), file.clone(), "--config"]) catch {
+            _ => {
+                for done in attached { let _ = virsh(["detach-device", c.vm.name.clone(), done.clone(), "--config"]) catch { Problem { .. } => continue } }
+                fail Problem { text: "Could not prepare GPU function $address for passthrough. Linux kept ownership." }
+            }
+        }
+        attached.push(file)
+    }
+}
+
+/// Starts Windows without a viewer; returns once QEMU is running.
+pub fn start_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    for program in ["findmnt", "lsblk", "udisksctl"] { require(program)? }
+    let state = state_dir()
+    std.sys.Fs.make_dir_all(state) catch { e => fail io_problem("Could not create $state", e) }
+    let lock = std.sys.Fs.lock_path("$state/backend.lock") catch { e => fail io_problem("Could not lock the VM backend", e) }
+    defer lock.release()
+    let (now, _) = vm_state(c.vm.name)
+    if now is .Running { return }
+    if now is .Paused { fail problem("Windows is paused. Resume it with virsh before opening it.") }
+    if c.hooks.before_start.len() > 0 {
+        let ready = try { succeeded(output(c.hooks.before_start[0], c.hooks.before_start[1..c.hooks.before_start.len()])?) } catch { Problem { .. } => false }
+        if !ready { fail problem("The Windows disk is unavailable. Check its status before starting Windows.") }
+    }
+    setup_domain(c, profile)?
+    unmount_windows_disk(c)?
+    if profile == .Some(.Gpu) {
+        attach_gpu(c)?
+        notify(.Normal, "Starting Windows with the GPU, ${c.vm.memory_mib / 1024} GB RAM, and ${c.vm.vcpus} vCPUs.")
+    } else {
+        notify(.Normal, "Starting Windows with Linux keeping the GPU.")
+    }
+    let _ = virsh(["start", c.vm.name.clone()]) catch {
+        e => fail e.because("Libvirt could not start Windows. Reboot to the normal profile if the GPU profile is active.")
+    }
+    grant_viewer_access()
+    let started = text("date", ["+%s"]) ?? ""
+    std.sys.write_text("$state/started-at", started) catch { e => fail io_problem("Could not record the start time", e) }
+}
+
+pub fn wait_for_agent(domain: str) needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    for _ in 0..90u64 {
+        if ping(domain) { return }
+        let (state, _) = vm_state(domain)
+        if state is .Stopped { fail problem("Windows stopped while booting.") }
+        std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return }
+    }
+    fail problem("Windows is running, but its guest agent did not answer within three minutes.")
+}
+
+fn forget_run_state() needs { std.sys.Env, std.sys.Fs } { std.sys.Fs.remove("${state_dir()}/started-at") catch { std.sys.IoError { .. } => return } }
+
+pub fn stop_windows(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    if !is_on(domain) { return }
+    notify(.Normal, "Requesting a clean Windows shutdown.")
+    let _ = virsh(["shutdown", domain.clone(), "--mode", "agent"]) catch {
+        _ => virsh(["shutdown", domain.clone(), "--mode", "acpi"]) catch { e => fail e.because("Could not request a clean shutdown.") }
+    }
+    for _ in 0..120u64 {
+        // Only libvirt saying "shut off" counts; a failed question is not an answer.
+        let (state, _) = vm_state(domain)
+        if state is .Stopped {
+            forget_run_state()
+            notify(.Normal, "Windows has stopped.")
+            return
+        }
+        std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled {} => return }
+    }
+    fail problem("Windows did not stop within two minutes. Use force-stop only if Windows is stuck.")
+}
+
+pub fn force_stop_windows(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    if !is_on(domain) { return }
+    notify(.Critical, "Force stopping Windows. Unsaved Windows data may be lost.")
+    let _ = virsh(["destroy", domain.clone()]) catch { e => fail e.because("Libvirt could not force stop Windows.") }
+    forget_run_state()
+    notify(.Normal, "Windows was force stopped.")
+}
+
+test "the disk identity check ignores case but never accepts an empty identity" {
+    assert has_uuid("\n01DB-aa\n", "01db-AA")
+    assert !has_uuid("\n01DB-aa\n", "")
+    assert !has_uuid("01DB-aab", "01DB-aa")
+}

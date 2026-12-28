@@ -1,0 +1,12 @@
+/// The one failure the app shows people: a sentence, with its cause after a colon.
+namespace ws
+
+@derive(Eq, Show)
+pub struct Problem { text: str }
+
+pub fn problem(text: str) -> Problem { Problem { text: text.clone() } }
+
+/// `p` as the cause of `what`, the way the command line prints a chain.
+pub fn Problem.because(p: Problem, what: str) -> Problem { Problem { text: "$what: ${p.text}" } }
+
+pub fn io_problem(what: str, e: std.sys.IoError) -> Problem { Problem { text: "$what: $e" } }

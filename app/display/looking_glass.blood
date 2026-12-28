@@ -1,0 +1,105 @@
+/// Looking Glass: the shared-memory picture of a Windows that owns the graphics card.
+namespace ws
+
+pub const SHARED_MEMORY: str = "/dev/shm/looking-glass"
+pub const SPICE_SOCKET: str = "/dev/shm/window-side-spice.sock"
+
+/// QEMU creates both files as another user, so each start hands them to this one.
+pub fn grant_viewer_access() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let uid = text("id", ["-u"]) catch { Problem { .. } => return }
+    for path in [SHARED_MEMORY, SPICE_SOCKET] {
+        let found = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => continue }
+        // Never follow a link someone else left in the shared folder.
+        if found.kind is .Symlink || found.kind is .Dir { continue }
+        let granted = try { succeeded(output("sudo", ["-n", "setfacl", "-m", "u:${uid.trim()}:rw", path.clone()])?) } catch { Problem { .. } => false }
+        if !granted {
+            notify(.Normal, "Looking Glass access could not be granted.")
+            return
+        }
+    }
+}
+
+const VIEWER_OPTIONS: [str; 8] = [
+    "win:appId=window-side-viewer",
+    // Full screen hands Windows the panel's native resolution; it follows the window size.
+    "win:fullScreen=yes", "input:escapeKey=KEY_SCROLLLOCK", "input:overlayKey=KEY_INSERT",
+    "input:ctrlAltCapture=yes", "win:softOverlay=yes", "win:uiFont=DejaVu Sans", "win:uiSize=16"
+]
+
+fn viewer() -> Target { Target { program: "window-side-viewer", classes: ["window-side-viewer"] } }
+
+/// The viewer ships beside the app, in `libexec` of the same prefix.
+pub fn viewer_program() -> str needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let app = std.sys.Process.self_path() catch { e => fail io_problem("Could not find Window Side", e) }
+    let parts = app.split("/")
+    if parts.len() < 4 { fail problem("Window Side has no installation prefix") }
+    let prefix = ""
+    for i in 1..parts.len() - 2 { prefix.push("/${parts[i]}") }
+    let client = "$prefix/libexec/window-side/window-side-viewer"
+    let found = std.sys.Fs.stat(client) catch { std.sys.IoError { .. } => fail missing_viewer(client) }
+    if !(found.kind is .File) || (found.mode & 0o111u16) == 0u16 { fail missing_viewer(client) }
+    client
+}
+
+fn missing_viewer(client: str) -> Problem { Problem { text: "Window Side's viewer is missing at $client. Reinstall Window Side to restore it." } }
+
+/// The viewer carries picture, input and clipboard itself; SPICE only adds sound.
+fn viewer_options(profile: Option<BootProfile>, spice: bool) -> Vec<str> {
+    let all: Vec<str> = []
+    for o in VIEWER_OPTIONS { all.push(o.clone()) }
+    if spice {
+        for o in ["spice:host=$SPICE_SOCKET", "spice:port=0", "spice:input=no", "spice:clipboard=no", "spice:usbAudio=no"] { all.push(o.clone()) }
+    } else { all.push("spice:enable=no") }
+    // Frames drawn by the processor gain nothing from multisampling, which costs built-in graphics the most.
+    if profile != .Some(.Gpu) { all.push("egl:multisample=no") }
+    all
+}
+
+fn usable(path: str) -> bool needs { std.sys.Process } {
+    try { succeeded(output("test", ["-r", path.clone(), "-a", "-w", path.clone()])?) } catch { Problem { .. } => false }
+}
+
+pub fn open_looking_glass(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    if !is_on(c.vm.name) { fail problem("Start Windows before opening Looking Glass.") }
+    let client = viewer_program()?
+    if raise(viewer()) { return }
+    close(viewer())
+    let args: Vec<str> = ["--user", "--collect", "--quiet", "--service-type=exec", client, "-f", SHARED_MEMORY]
+    for o in viewer_options(profile, usable(SPICE_SOCKET)) { args.push(o.clone()) }
+    let _ = text("systemd-run", args) catch { e => fail e.because("Window Side's viewer could not start") }
+    match_scale(c.vm.name)
+}
+
+/// Gives Windows the host's text size. Windows stores scale relative to the resolution, so this
+/// waits for the full-screen viewer to have resized the display.
+fn match_scale(domain: str) needs { std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+    if !ping(domain) { return }
+    std.tasks.sleep(std.time.seconds(3)) catch { std.tasks.Cancelled {} => return }
+    let percent = windows_scale()
+    let script = install_script(domain, "set-display-scale.ps1", DISPLAY_SCALE_PS1) catch { Problem { .. } => return }
+    let _ = powershell_ok(domain, "& '$script' -Percent $percent", "", 45) catch { Problem { .. } => return }
+}
+
+/// Moves Windows onto the display this host can show; true when that is Looking Glass.
+pub fn prepare_display(domain: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if !ping(domain) { return false }
+    let ready = usable(SHARED_MEMORY) && (try { let _ = viewer_program()?; true } catch { Problem { .. } => false })
+    // The startup task only runs at boot, and Windows set up earlier holds an older copy of it.
+    let _ = install_script(domain, "display-startup.ps1", DISPLAY_STARTUP_PS1) catch { Problem { .. } => "" }
+    let report = powershell_ok(domain, DISPLAY_STARTUP_PS1, if ready { "" } else { "-UseVirtio" }, 60) catch { Problem { .. } => return false }
+    let chosen = ready && yes(std.json.Value.parse(report.trim()) ?? .Null, "lookingGlass")
+    std.sys.Fs.write_atomic("${state_dir()}/display", std.bytes.of_str(if chosen { "looking-glass" } else { "console" })) catch { std.sys.IoError { .. } => return chosen }
+    chosen
+}
+
+/// Whether the last opening moved Windows onto the Looking Glass display.
+pub fn last_shown_in_looking_glass() -> bool needs { std.sys.Env, std.sys.Fs } {
+    (std.sys.Fs.read_text("${state_dir()}/display") ?? "") == "looking-glass"
+}
+
+/// Opens Windows in the best viewer this session allows.
+pub fn show_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    if profile == .Some(.Gpu) { open_looking_glass(c, profile)?; return }
+    if raise(viewer()) { return }
+    if prepare_display(c.vm.name) { open_looking_glass(c, profile)? } else { open_console(c.vm.name)? }
+}

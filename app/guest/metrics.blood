@@ -1,0 +1,87 @@
+/// Windows usage from inside the guest; the VM's allocation never stands in for it.
+namespace ws
+
+pub const HISTORY: u64 = 48
+
+/// One reading as the guest script prints it.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Snapshot {
+    cpu_percent: f64
+    /// Missing when Windows has no graphics driver, such as on the virtual display.
+    gpu_percent: Option<f64> = .None
+    memory_total_bytes: f64
+    memory_used_bytes: f64
+    uptime_seconds: f64
+    booted_at: str
+    network_received_bytes: Option<f64> = .None
+    network_sent_bytes: Option<f64> = .None
+    process_count: f64
+    reboot_required: Option<bool> = .None
+}
+
+fn counts(value: f64) -> bool { std.f64.is_finite(value) && value >= 0.0 }
+fn share(value: Option<f64>) -> bool { match value { .Some(x) => counts(x) && x <= 100.0, .None => true } }
+fn optional(value: Option<f64>) -> bool { match value { .Some(x) => counts(x), .None => true } }
+
+pub fn Snapshot.valid(s: Snapshot) -> bool {
+    share(.Some(s.cpu_percent)) && share(s.gpu_percent) && optional(s.network_received_bytes) && optional(s.network_sent_bytes)
+        && counts(s.memory_used_bytes) && s.memory_total_bytes > 0.0 && s.memory_used_bytes <= s.memory_total_bytes
+        && counts(s.uptime_seconds) && counts(s.process_count) && s.booted_at != ""
+}
+
+pub fn read_guest(domain: str) -> Snapshot needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let run = powershell(domain, METRICS_PS1, "", 12)?
+    if run.code != 0 { fail Problem { text: run.stderr.trim() } }
+    let snapshot = std.json.decode<Snapshot>(run.stdout.trim()) catch { std.json.Bad { .. } => fail problem("Windows returned invalid usage") }
+    if !snapshot.valid() { fail problem("Windows returned impossible usage") }
+    snapshot
+}
+
+/// The last 48 samples. Network counters become rates; an unknown stays unknown.
+pub struct History { samples: Vec<Sample> = [], last: Option<(f64, Option<f64>, Option<f64>)> = .None }
+
+/// `at` is in seconds on any steady clock.
+pub fn History.record(mut h: History, s: Snapshot, at: f64) {
+    let (down, up): (Option<f32>, Option<f32>) = match h.last {
+        .Some((then, d, u)) => (rate(s.network_received_bytes, d, at - then), rate(s.network_sent_bytes, u, at - then))
+        .None => (.None, .None)
+    }
+    if h.samples.len() >= HISTORY { let _ = h.samples.remove(0) catch { NotFound {} => return } }
+    h.samples.push(Sample {
+        cpu: .Some(s.cpu_percent.to_f32()), gpu: match s.gpu_percent { .Some(g) => .Some(g.to_f32()), .None => .None }
+        memory: .Some((100.0 * s.memory_used_bytes / s.memory_total_bytes).to_f32())
+        memory_used_mib: .Some((s.memory_used_bytes / 1048576.0).to_f32()), down, up
+    })
+    h.last = .Some((at, s.network_received_bytes, s.network_sent_bytes))
+}
+
+fn rate(now: Option<f64>, then: Option<f64>, elapsed: f64) -> Option<f32> {
+    let a = now?
+    let b = then?
+    if elapsed > 0.0 && a >= b { .Some(((a - b) / elapsed).to_f32()) } else { .None }
+}
+
+fn sample_snapshot(received: Option<f64>) -> Snapshot {
+    Snapshot { cpu_percent: 12.5, memory_total_bytes: 8192.0, memory_used_bytes: 2048.0, uptime_seconds: 60.0, booted_at: "now", network_received_bytes: received, process_count: 120.0 }
+}
+
+test "impossible readings are refused, a missing graphics reading is not" {
+    assert sample_snapshot(.None).valid()
+    assert !Snapshot { cpu_percent: 140.0, ..sample_snapshot(.None) }.valid()
+    assert !Snapshot { memory_used_bytes: 9000.0, ..sample_snapshot(.None) }.valid()
+    assert !sample_snapshot(.Some(-1.0)).valid()
+}
+
+test "rates never invent a number after a gap or a counter reset" {
+    let h = History {}
+    h.record(sample_snapshot(.Some(100.0)), 1.0)
+    h.record(sample_snapshot(.Some(200.0)), 3.0)
+    h.record(sample_snapshot(.None), 5.0)
+    h.record(sample_snapshot(.Some(10.0)), 7.0)
+    h.record(sample_snapshot(.Some(5.0)), 9.0)
+    assert h.samples[0].down is .None && h.samples[1].down == .Some(50.0)
+    assert h.samples[2].down is .None && h.samples[3].down is .None && h.samples[4].down is .None
+    for i in 0..60u64 { h.record(sample_snapshot(.None), 10.0 + i.to_f64()) }
+    assert h.samples.len() == 48
+}

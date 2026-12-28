@@ -10,15 +10,15 @@ fn vital_name(kind: Vital) -> str {
 /// A reading as a big number and its small unit.
 fn reading(kind: Vital, s: ws.Sample) -> (str, str) {
     match kind {
-        .Cpu => (percent(s.cpu), "%")
-        .Gpu => (percent(s.gpu), "%")
+        .Cpu => percent(s.cpu)
+        .Gpu => percent(s.gpu)
         .Memory => match s.memory_used_mib { .Some(mib) => ("${(mib / 1024.0 + 0.5).to_u64()}", "GB"), .None => ("–", "") }
         .Network => match s.down { .Some(rate) => ws.rate_parts(rate), .None => ("–", "") }
     }
 }
 
-fn percent(value: Option<f32>) -> str {
-    match value { .Some(x) => "${(x + 0.5).to_u64()}", .None => "–" }
+fn percent(value: Option<f32>) -> (str, str) {
+    match value { .Some(x) => ("${(x + 0.5).to_u64()}", "%"), .None => ("–", "") }
 }
 
 fn draw_title(s: App, mut v: ui.View<Msg>) {
@@ -35,7 +35,7 @@ fn draw_title(s: App, mut v: ui.View<Msg>) {
         if live {
             primary(mut v, "open", "Open", s.busy is .Some(_), .Console)
         } else {
-            primary(mut v, "launch", "Launch", s.busy is .Some(_), .Launch)
+            primary(mut v, "launch", "Launch", s.busy is .Some(_) || s.waiting, .Launch)
         }
     }
 }
@@ -43,6 +43,9 @@ fn draw_title(s: App, mut v: ui.View<Msg>) {
 /// Empty when there is nothing to say: Launch already shows that Windows is off.
 fn state_line(s: App) -> str {
     if s.busy is .Some(text) { return text.clone() }
+    if s.waiting { return "" }
+    if s.problem is .Some(what) { return what.clone() }
+    if s.status.storage_error is .Some(what) { return what.clone() }
     if s.status.unavailable_reason is .Some(why) { return why.clone() }
     match s.status.state {
         .Running => match s.status.uptime_seconds { .Some(secs) => "Running for ${ws.uptime(secs)}", .None => "Running" }

@@ -1,0 +1,131 @@
+/// Machine-specific choices written by `ws setup`; nothing here is committed to the repo.
+namespace ws
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Config {
+    vm: VmConfig
+    disk: DiskConfig
+    gpu: Option<GpuConfig> = .None
+    windows: WindowsConfig
+    boot: BootConfig = BootConfig {}
+    hooks: Hooks = Hooks {}
+    @std.Json(rename: "$$schema", omit_empty)
+    schema: Option<str> = .None
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct VmConfig {
+    name: str
+    memory_mib: u64
+    vcpus: u64
+    /// Windows has the VirtIO drivers, so its disk and network use VirtIO instead of SATA and e1000e.
+    virtio: bool = true
+}
+
+/// How Windows reaches the VM: its own drive, or only its partition on a drive shared with Linux.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum DiskMode { Whole, Partition }
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct DiskConfig {
+    mode: DiskMode = .Whole
+    /// Whole mode: the drive's /dev/disk/by-id name. Partition mode: the partition's GPT GUID.
+    id: str
+    /// Filesystem UUID of the Windows system partition, checked before every start.
+    windows_partition_uuid: str
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GpuConfig {
+    address: str
+    /// Some laptops hide the graphics card's HDMI audio function.
+    audio_address: Option<str> = .None
+    /// vendor:device IDs claimed by vfio-pci in the GPU boot profile.
+    ids: Vec<str>
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct WindowsConfig {
+    user: str
+    /// False until first-boot provisioning and the VirtIO reboot have been verified.
+    provisioned: bool = true
+    /// Refresh rate given to the Looking Glass virtual display, as Windows expects it.
+    refresh_hz: str
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct BootConfig { normal_entry: str = "Omarchy/linux-omarchy", gpu_entry: str = "Omarchy/window-side-gpu" }
+
+/// Optional commands for machine-specific power or storage policies.
+@derive(Eq, Show, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Hooks {
+    /// Runs before every start; a non-zero exit stops the start.
+    before_start: Vec<str> = []
+    /// Prints `{"ready": bool}` JSON describing the Windows disk.
+    storage_status: Vec<str> = []
+}
+
+fn xdg(variable: str, fallback: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let base = std.sys.Env.var(variable) ?? "$home/$fallback"
+    "$base/window-side"
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } { xdg("XDG_CONFIG_HOME", ".config") }
+pub fn state_dir() -> str needs { std.sys.Env } { xdg("XDG_STATE_HOME", ".local/state") }
+pub fn cache_dir() -> str needs { std.sys.Env } { xdg("XDG_CACHE_HOME", ".cache") }
+pub fn config_path() -> str needs { std.sys.Env } { "${config_dir()}/config.json" }
+
+pub fn Config.parse(text: str) -> Config fails { Problem } {
+    let config = std.json.decode<Config>(text) catch { e => fail problem(e.format()) }
+    config.schema = .None
+    config
+}
+
+/// The saved config, or `.None` before setup has run.
+pub fn Config.find() -> Option<Config> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let path = config_path()
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.Malformed { .. } => fail Problem { text: "$path is not text" }
+        e => fail io_problem("Could not read $path", e)
+    }
+    .Some(Config.parse(text) catch { e => fail e.because("$path is invalid") })
+}
+
+pub fn Config.needs_first_boot(c: Config) -> bool { !c.vm.virtio || !c.windows.provisioned }
+
+/// The block device libvirt gives to Windows.
+pub fn Config.disk_link(c: Config) -> str {
+    match c.disk.mode { .Whole => "/dev/disk/by-id/${c.disk.id}", .Partition => "/dev/mapper/window-side" }
+}
+
+/// The host device Linux may have mounted: the drive, or the Windows partition alone.
+pub fn Config.host_device(c: Config) -> str {
+    match c.disk.mode { .Whole => c.disk_link(), .Partition => "/dev/disk/by-partuuid/${c.disk.id}" }
+}
+
+const MINIMAL: str = r#"{"$schema": "./config.schema.json", "vm": {"name": "window-side", "memory_mib": 16384, "vcpus": 8},
+    "disk": {"id": "nvme-eui.1", "windows_partition_uuid": "ABCD"}, "windows": {"user": "Noel", "refresh_hz": "60"}}"#
+
+test "a minimal config fills in defaults and drops its schema hint" {
+    let c = Config.parse(MINIMAL) catch { Problem { .. } => { assert false; return } }
+    assert c.gpu is .None && c.schema is .None
+    assert c.boot.gpu_entry == "Omarchy/window-side-gpu"
+    assert c.disk_link() == "/dev/disk/by-id/nvme-eui.1"
+    assert !c.needs_first_boot()
+}
+
+test "an unknown key is refused instead of silently ignored" {
+    let refused = false
+    let _ = Config.parse(MINIMAL.replace("\"vcpus\"", "\"surprise\": 1, \"vcpus\"")) catch { Problem { .. } => { refused = true; return } }
+    assert refused
+}

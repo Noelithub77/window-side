@@ -1,8 +1,6 @@
 /// Synthetic scenarios for the window; nothing here can reach the host.
 namespace ws
 
-priv const HISTORY: u64 = 48
-
 pub fn fixture_status(scenario: str) -> Option<Status> {
     let known: [str; 6] = ["setup", "status", "stopped", "first-boot-start", "first-boot-ready", "unavailable"]
     let found = false

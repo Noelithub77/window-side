@@ -1,0 +1,84 @@
+/// Commands inside Windows through the QEMU guest agent, run as SYSTEM.
+namespace ws
+
+pub struct GuestRun { code: i64, stdout: str, stderr: str }
+
+/// Runs PowerShell. `arguments` follow the script block, for example `-Width 2560`.
+pub fn powershell(domain: str, script: str, arguments: str, seconds: u64) -> GuestRun needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let encoded = encode_command("$$ProgressPreference='SilentlyContinue'\n& {\n$script\n} $arguments")
+    let request = "{\"execute\":\"guest-exec\",\"arguments\":{\"path\":\"powershell.exe\",\"capture-output\":true,\"arg\":[\"-NoProfile\",\"-NonInteractive\",\"-ExecutionPolicy\",\"Bypass\",\"-EncodedCommand\",\"$encoded\"]}}"
+    let started = agent(domain, request, 30)?
+    let .Some(pid) = number(started, "pid") else { fail problem("The guest agent did not return a process id") }
+    let waited: u64 = 0
+    loop {
+        let status = agent(domain, "{\"execute\":\"guest-exec-status\",\"arguments\":{\"pid\":${pid.to_i64()}}}", 30)?
+        if field(status, "exited") is .Some(.Bool { value: true }) {
+            return GuestRun { code: (number(status, "exitcode") ?? 1.0).to_i64(), stdout: decoded(status, "out-data"), stderr: decoded(status, "err-data") }
+        }
+        if waited >= seconds * 1000 { fail Problem { text: "Guest command ${pid.to_i64()} is still running after ${seconds}s; it was not stopped" } }
+        std.tasks.sleep(std.time.millis(250)) catch { std.tasks.Cancelled {} => fail problem("Stopped waiting for Windows") }
+        waited += 250
+    }
+}
+
+/// Runs PowerShell that must succeed and returns what it printed.
+pub fn powershell_ok(domain: str, script: str, arguments: str, seconds: u64) -> str needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let run = powershell(domain, script, arguments, seconds)?
+    if run.code == 0 { return run.stdout }
+    let why = run.stderr.trim()
+    if why != "" { fail problem(why) }
+    fail Problem { text: "Windows command exited with ${run.code}" }
+}
+
+pub fn ping(domain: str) -> bool needs { std.sys.Process } {
+    try { let _ = agent(domain, "{\"execute\":\"guest-ping\"}", 2)?; true } catch { Problem { .. } => false }
+}
+
+const GUEST_DIR: str = r"C:\ProgramData\window-side"
+const CHUNK: u64 = 49152
+
+pub fn write_file(domain: str, target: str, data: [u8]) needs { std.sys.Process } fails { Problem } {
+    let opened = agent(domain, "{\"execute\":\"guest-file-open\",\"arguments\":{\"path\":${std.json.encode(target)},\"mode\":\"wb\"}}", 30)?
+    let .Some(id) = opened.as_f64() else { fail problem("Windows did not open the file") }
+    let handle = id.to_i64()
+    let sent: Option<Problem> = try { send_chunks(domain, handle, data)?; .None } catch { e => .Some(e) }
+    // Close even after a failed write, so Windows does not keep the file locked.
+    let _ = agent(domain, "{\"execute\":\"guest-file-close\",\"arguments\":{\"handle\":$handle}}", 30)?
+    if sent is .Some(e) { fail e.clone() }
+}
+
+fn send_chunks(domain: str, handle: i64, data: [u8]) needs { std.sys.Process } fails { Problem } {
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min<u64>(at + CHUNK, data.len())
+        let chunk = std.enc.base64_str(data[at..end], .Standard)
+        let _ = agent(domain, "{\"execute\":\"guest-file-write\",\"arguments\":{\"handle\":$handle,\"buf-b64\":\"$chunk\"}}", 30)?
+        at = end
+    }
+}
+
+/// Copies a bundled script into Windows so it can relaunch itself in the user's session.
+pub fn install_script(domain: str, name: str, source: str) -> str needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let _ = powershell_ok(domain, "New-Item -ItemType Directory -Force '$GUEST_DIR' | Out-Null", "", 15) catch { e => fail e.because("Could not prepare the Windows operator directory") }
+    let target = "$GUEST_DIR\\$name"
+    write_file(domain, target, std.bytes.of_str(source))?
+    target
+}
+
+/// Windows expects the encoded command as little-endian UTF-16.
+fn encode_command(source: str) -> str {
+    let bytes: Vec<u8> = []
+    for unit in std.utf16.utf8_to_utf16(source) { bytes.push((unit & 0xffu16).to_u8()); bytes.push((unit >> 8).to_u8()) }
+    std.enc.base64_str(bytes, .Standard)
+}
+
+fn decoded(v: std.json.Value, key: str) -> str {
+    let .Some(found) = field(v, key) else { return "" }
+    let bytes = std.enc.base64_decode_vec(found.as_str() ?? "", .Standard) catch { std.Malformed { .. } => return "" }
+    std.text.from_utf8_lossy(bytes)
+}
+
+test "the encoded command is UTF-16, with a pair of units past the first plane" {
+    assert encode_command("dir") == "ZABpAHIA"
+    assert encode_command("😀") == "PdgA3g=="
+}
