@@ -15,7 +15,10 @@ command -v blood >/dev/null || {
 }
 # The window's libraries are optional to the linker, so a missing one would only show when the app opens.
 libraries=(wayland-client xkbcommon xcb xcb-randr harfbuzz fontconfig freetype2)
-if ! command -v clang >/dev/null || ! pkg-config --exists "${libraries[@]}"; then
+# The interface library embeds its shaders with #embed, which needs clang 19. Debian and Ubuntu keep newer ones beside the default.
+has_clang() { command -v clang >/dev/null && (( $(clang -dumpversion | cut -d. -f1) >= 19 )); }
+if ! has_clang && [[ -x /usr/lib/llvm-19/bin/clang ]]; then export PATH="/usr/lib/llvm-19/bin:$PATH"; fi
+if ! has_clang || ! pkg-config --exists "${libraries[@]}"; then
   echo 'Missing build packages. Install with:' >&2
   bash "$root/scripts/system-deps.sh" --build >&2
   exit 1

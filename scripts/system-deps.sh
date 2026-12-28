@@ -16,7 +16,7 @@ case " $family " in
     build=(base-devel clang git curl unzip) ;;
   *' debian '*|*' ubuntu '*) manager=apt-get; args=(install -y)
     packages=(libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1 mesa-vulkan-drivers)
-    build=(clang git pkg-config curl unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev) ;;
+    build=(clang-19 git pkg-config curl unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev) ;;
   *' fedora '*|*' rhel '*) manager=dnf; args=(install -y)
     packages=(libwayland-client libxkbcommon libxcb harfbuzz fontconfig freetype vulkan-loader mesa-vulkan-drivers)
     build=(clang git pkgconf-pkg-config curl unzip wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel) ;;
