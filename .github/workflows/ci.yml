@@ -62,7 +62,7 @@ jobs:
           restore-keys: arch-pacman-
       - name: Install build and fixture tools
         run: |
-          pacman -Syu --noconfirm --needed git clang pkgconf unzip nodejs jq ripgrep bubblewrap desktop-file-utils librsvg imagemagick cmake python harfbuzz freetype2 libxcb fontconfig fuse3 libdecor libxi libxss libxinerama libxcursor libxpresent libxfixes libxrandr libxkbcommon libglvnd nettle libusbredir libpulse libpipewire libsamplerate libunwind elfutils wayland-protocols spice-protocol vulkan-icd-loader
+          pacman -Syu --noconfirm --needed git clang pkgconf unzip nodejs jq ripgrep bubblewrap desktop-file-utils librsvg imagemagick cmake python harfbuzz freetype2 libxcb fontconfig fuse3 libdecor libxi libxss libxinerama libxcursor libxpresent libxfixes libxrandr libxkbcommon libglvnd nettle usbredir libpulse libpipewire libsamplerate libunwind elfutils wayland-protocols spice-protocol vulkan-icd-loader
           pacman -Sc --noconfirm
       - name: Save installed pacman packages
         if: github.ref_type != 'tag' && steps.pacman.outputs.cache-hit != 'true'
