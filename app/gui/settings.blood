@@ -16,7 +16,7 @@ fn draw_settings(s: App, w: f32, mut v: ui.View<Msg>) {
         v.scroll("page", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
             v.row("columns", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
                 v.col("left", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
-                    if s.status.vm is .Some(vm) { machine(s, vm, look, free, mut v) }
+                    if s.status.vm is .Some(vm) { machine(vm, look, free, mut v) }
                     display_card(s, look, free, mut v)
                 }
                 v.col("right", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
@@ -55,7 +55,7 @@ fn draw_top(s: App, look: ws.Look, mut v: ui.View<Msg>) {
     }
 }
 
-fn machine(s: App, vm: ws.VmSummary, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+fn machine(vm: ws.VmSummary, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
     card(mut v, "machine", "Windows", .HardDrive, look.mint, { mut v => quiet_button(mut v, "change", "Change", .Some(.SlidersHorizontal), white(0.95), free, .Change) }) { mut v =>
         v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             v.row("a", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
@@ -66,25 +66,6 @@ fn machine(s: App, vm: ws.VmSummary, look: ws.Look, free: bool, mut v: ui.View<M
                 spec(mut v, "graphics", .Gpu, look.rose, if vm.gpu is .Some(_) { "Passthrough" } else { "Virtual" }, "Graphics")
                 spec(mut v, "storage", .HardDrive, look.sky, if vm.disk_mode is .Whole { "Whole drive" } else { "Partition" }, "Storage")
             }
-        }
-        if vm.gpu is .Some(_) { owner_strip(s, look, free, mut v) }
-    }
-}
-
-/// Who gets the graphics card. Changing it restarts the computer, so it asks once more.
-fn owner_strip(s: App, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
-    let on = free && !s.status.live()
-    strip(mut v, "owner") { mut v =>
-        icon(mut v, "i", .Gpu, 16.0, quiet())
-        label(mut v, "t", "Graphics card", 14.0, FACE_TEXT, white(0.95))
-        v.spacer("gap", .Fill, .Fixed(1.0))
-        if s.asking is .Some(profile) {
-            quiet_button(mut v, "sure", "Restart computer", .Some(.RotateCcw), tone(look.rose, 1.0), on, .Owner(profile))
-            quiet_button(mut v, "no", "Cancel", .None, quiet(), true, .Ask(.None))
-        } else {
-            let now = s.status.boot_profile
-            segment(mut v, "linux", "Linux", now == .Some(.Normal), look.rose, on, if on && now != .Some(.Normal) { .Ask(.Some(.Normal)) } else { .Nothing })
-            segment(mut v, "windows", "Windows", now == .Some(.Gpu), look.rose, on, if on && now != .Some(.Gpu) { .Ask(.Some(.Gpu)) } else { .Nothing })
         }
     }
 }

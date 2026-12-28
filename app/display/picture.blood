@@ -71,14 +71,33 @@ fn Picture.asleep(p: Picture) -> Picture {
     out
 }
 
-/// The two pictures the overview draws, already dissolving at the bottom.
-pub struct Shot { sharp: Option<Picture>, soft: Picture }
+/// The picture behind the landing: a little soft, and dimmed most where the words are.
+fn Picture.backdrop(p: Picture) -> Picture {
+    let out = p.smaller(std.num.max<u64>(1, p.w / BACKDROP_W))
+    out.soften()
+    let veil: [f32; 3] = [7.0, 9.0, 14.0]
+    for y in 0..out.h { for x in 0..out.w {
+        let dx = ((x.to_f32() + 0.5) / out.w.to_f32() - 0.5) / 0.9
+        let dy = ((y.to_f32() + 0.5) / out.h.to_f32() - 0.5) / 0.95
+        let far = std.f32.sqrt(dx * dx + dy * dy)
+        let dim = if far < 0.45 { 0.79 - far * 0.2 } else { 0.70 - (far - 0.45) * 0.455 }
+        for c in 0..3u64 {
+            let i = (y * out.w + x) * 4 + c
+            out.rgba[i] = (out.rgba[i].to_f32() * (1.0 - dim) + veil[c] * dim + 0.5).to_u8()
+        }
+    } }
+    out
+}
+
+/// What the main screen draws: two pictures that dissolve at the bottom while Windows runs, and one that fills the window while it is off.
+pub struct Shot { sharp: Option<Picture>, soft: Picture, backdrop: Picture }
 
 pub fn Shot.new(move p: Picture) -> Shot {
     let soft = p.asleep()
+    let backdrop = p.backdrop()
     soft.melt(0.40, 0.98)
     p.melt(0.20, 0.76)
-    Shot { sharp: .Some(move p), soft: move soft }
+    Shot { sharp: .Some(move p), soft: move soft, backdrop: move backdrop }
 }
 
 /// The last session is only ever shown out of focus.
@@ -88,7 +107,7 @@ fn last_session() -> str needs { std.sys.Env } { "${state_dir()}/last-session.rg
 
 /// Keeps a small copy of the desktop for the next time Windows is off.
 pub fn Picture.remember(p: Picture) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let small = p.smaller(std.num.max<u64>(1, p.w / (ASLEEP_W * 2)))
+    let small = p.smaller(std.num.max<u64>(1, p.w / BACKDROP_W))
     let data = std.bytes.Bytes.with_capacity(small.rgba.len() + 8)
     data.push_u32_le(small.w.to_u32())
     data.push_u32_le(small.h.to_u32())
@@ -107,6 +126,7 @@ pub fn recall_picture() -> Option<Picture> needs { std.sys.Env, std.sys.Fs } {
 }
 
 const ASLEEP_W: u64 = 160
+const BACKDROP_W: u64 = 480
 
 /// One three-by-three average over the colours.
 fn Picture.soften(mut p: Picture) {

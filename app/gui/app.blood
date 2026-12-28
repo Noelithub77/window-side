@@ -57,6 +57,8 @@ pub struct App {
     busy: Option<str> = .None
     /// Windows is starting and can still be cancelled, and whether it just was.
     launching: bool = false
+    /// Windows is off, or not yet up: the landing shows instead of the readings.
+    resting: bool = true
     give_up: bool = false
     force: bool = false
     /// Memory Linux has left, and whether a start was held back because of it.
@@ -80,6 +82,7 @@ pub struct App {
     /// The newest picture of Windows, kept from the last session while it is off.
     picture: ui.ImageId = ui.ImageId.none()
     asleep: ui.ImageId = ui.ImageId.none()
+    backdrop: ui.ImageId = ui.ImageId.none()
     /// Its width for a height of one.
     shape: f32 = 1.6
     /// The pixels behind both, kept so a reopened window has them at once, and whether they are still to be sent.
@@ -90,7 +93,7 @@ pub struct App {
 pub fn App.fixture(scenario: str) -> Option<App> {
     let status = ws.fixture_status(scenario)?
     let samples: Vec<ws.Sample> = if status.live() { ws.fixture_history() } else { [] }
-    .Some(App { status, samples: move samples, fixture: true, desk: ws.fixture_desk(), saved: .Some(scenario == "stopped") })
+    .Some(App { status, resting: !status.live(), samples: move samples, fixture: true, desk: ws.fixture_desk(), saved: .Some(scenario == "stopped") })
 }
 
 /// The real Windows, before the first answer from libvirt.
@@ -142,6 +145,12 @@ pub fn App.accept(mut s: App, mut live: ws.Live) {
     }
     if !live.working { s.busy = .None; s.launching = false; s.wizard.looking = false; s.settled() }
     if s.status.live() { s.short = false } else { s.sheet = .None }
+    s.settle_rest()
+}
+
+/// The landing stays until a start is over, and returns only once Windows is off.
+fn App.settle_rest(mut s: App) {
+    if !s.status.live() { s.resting = true } else if s.busy is .None { s.resting = false }
 }
 
 /// Sends the pictures of Windows to the window, reusing their places.
@@ -149,6 +158,7 @@ pub fn App.show_shot(mut s: App, mut w: ui.Window) needs { ui.WindowHost } {
     let .Some(shot) = s.shot else { return }
     s.shape = shot.soft.w.to_f32() / shot.soft.h.to_f32()
     s.asleep = w.replace_image(s.asleep, shot.soft.rgba, shot.soft.w, shot.soft.h)
+    s.backdrop = w.replace_image(s.backdrop, shot.backdrop.rgba, shot.backdrop.w, shot.backdrop.h)
     if shot.sharp is .Some(p) { s.picture = w.replace_image(s.picture, p.rgba, p.w, p.h) }
 }
 
@@ -254,8 +264,9 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 .Some(.Appear(a)) => s.desk.appearance = a
                 _ => {}
             }
+            s.settle_rest()
         }
-        .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.picture = ui.ImageId.none(); s.asleep = ui.ImageId.none(); s.fresh = true } else { cmds.quit() }
+        .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.picture = ui.ImageId.none(); s.asleep = ui.ImageId.none(); s.backdrop = ui.ImageId.none(); s.fresh = true } else { cmds.quit() }
         .Quit => cmds.quit()
         .BusReady => s.bus_ready = true
         .Launch => {

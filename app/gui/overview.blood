@@ -1,4 +1,4 @@
-/// The overview: Windows as a live picture, four readings, and the curve of the picked one.
+/// The overview while Windows runs: its live picture, four readings, and the curve of the picked one.
 namespace ws.gui
 
 const KINDS: [Vital; 4] = [.Cpu, .Memory, .Gpu, .Network]
@@ -22,40 +22,24 @@ fn percent(value: Option<f32>) -> (str, str) {
 }
 
 fn draw_title(s: App, mut v: ui.View<Msg>) {
-    let live = s.status.live()
     v.row("title", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
             label(mut v, "name", "Windows", 58.0, FACE_LIGHT, white(0.98))
             let line = state_line(s)
             if line != "" {
-                v.row("now", ui.Box { w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
-                    if s.launching { ui.kit.spinner(mut v, "i", 14.0, white(0.66)) }
-                    label(mut v, "state", line, 15.0, FACE_TEXT, white(0.66))
-                }
+                label(mut v, "state", line, 15.0, FACE_TEXT, white(0.66))
             }
         }
         icon_button(mut v, "settings", "Settings", .SlidersHorizontal, .Go(.Settings))
-        if live {
-            icon_button(mut v, "power", "Power", .Power, .Open(.Power))
-            v.key(.Char { ch: 112 }, ui.Mods {}, .Open(.Power))
-        }
+        icon_button(mut v, "power", "Power", .Power, .Open(.Power))
+        v.key(.Char { ch: 112 }, ui.Mods {}, .Open(.Power))
         v.spacer("air", .Fixed(6.0), .Fixed(1.0))
-        if s.launching {
-            primary(mut v, "give-up", "Cancel", false, .GiveUp)
-        } else if live {
-            primary(mut v, "open", "Open", s.busy is .Some(_), .Console)
-        } else {
-            if s.short { quiet_button(mut v, "not-now", "Not now", .None, white(0.86), true, .NotNow) }
-            primary(mut v, "launch", if s.short { "Launch anyway" } else { "Launch" }, s.busy is .Some(_) || s.waiting, if s.short { .LaunchAnyway } else { .Launch })
-        }
+        primary(mut v, "open", "Open", s.busy is .Some(_), .Console)
     }
 }
 
-/// Empty when there is nothing to say: Launch already shows that Windows is off.
 fn state_line(s: App) -> str {
     if s.busy is .Some(text) { return text.clone() }
-    if s.waiting { return "" }
-    if s.short && s.free is .Some(free) { return "Only ${free / 1024} GB of memory is free. Close something first, or both will be slow." }
     if s.problem is .Some(what) { return what.clone() }
     if s.status.storage_error is .Some(what) { return what.clone() }
     if s.status.unavailable_reason is .Some(why) { return why.clone() }
@@ -68,18 +52,18 @@ fn state_line(s: App) -> str {
     }
 }
 
-/// Windows itself: the newest picture while it runs, the last session's once it is off.
-fn draw_picture(s: App, clear: f32, w: f32, mut v: ui.View<Msg>) {
-    if s.asleep.is_none() { return }
+/// Windows itself: the newest picture, out of focus behind the full pause.
+fn draw_picture(s: App, shown: f32, clear: f32, w: f32, mut v: ui.View<Msg>) {
+    if s.asleep.is_none() || shown <= 0.0 { return }
     let size = ui.Size { w, h: w / s.shape }
-    let lit = clear * ui.clamp01(v.spring("lit", if s.status.live() { 1.0 } else { 0.0 }, motion.DRIFT))
+    let lit = clear * ui.clamp01(v.spring("lit", if s.status.live() && !s.picture.is_none() { 1.0 } else { 0.0 }, motion.DRIFT))
     if lit < 1.0 {
-        let soft = v.style(ui.Style { opacity: 0.9 * (1.0 - lit) })
+        let soft = v.style(ui.Style { opacity: 0.9 * (1.0 - lit) * shown })
         v.image_styled("asleep", size, s.asleep, soft)
         v.describe_image("Windows when it was last open")
     }
     if lit > 0.0 && !s.picture.is_none() {
-        let sharp = v.style(ui.Style { opacity: lit })
+        let sharp = v.style(ui.Style { opacity: lit * shown })
         v.image_styled("picture", size, s.picture, sharp)
         v.describe_image("Windows now")
     }
@@ -131,25 +115,27 @@ fn draw_curve(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
 
 fn draw_overview(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
     let side: f32 = 52.0
-    let live = s.status.live()
     v.stack("overview", ui.Box.fill()) { mut v =>
         let paused = ui.clamp01(v.spring("paused", if s.sheet is .Power { 1.0 } else { 0.0 }, motion.DRIFT))
-        draw_picture(s, 1.0 - paused, w, mut v)
+        let rest = ui.clamp01(v.spring("rest", if s.resting { 1.0 } else { 0.0 }, motion.DRIFT))
+        draw_picture(s, 1.0 - rest, 1.0 - paused, w, mut v)
+        draw_backdrop(s, rest, w, h, mut v)
         if paused > 0.0 {
             let veil = v.style(ui.Style { opacity: paused, bg: .Some(dark(0.72)) })
             v.rect("veil", ui.Box { style: veil, w: .Fill, h: .Fill })
             draw_pause(s, paused, mut v)
         }
         if s.sheet is .Power { return }
-        let shown = v.style(ui.Style { opacity: 1.0 - paused })
+        if s.resting { draw_landing(s, rest * (1.0 - paused), mut v); return }
+        let shown = v.style(ui.Style { opacity: (1.0 - paused) * (1.0 - rest) })
         v.col("front", ui.Box { style: shown, w: .Fill, h: .Fill }) { mut v =>
             v.spacer("sky", .Fill, .Fill)
             let pad = v.style(ui.Style { pad: ui.Insets.xy(side, 0.0) })
             v.col("words", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 36.0 }) { mut v =>
                 draw_title(s, mut v)
-                if live { draw_readings(s, w - side * 2.0, mut v) }
+                draw_readings(s, w - side * 2.0, mut v)
             }
-            if live { draw_curve(s, w, std.num.max<f32>(110.0, h * 0.17), mut v) } else { v.spacer("rest", .Fill, .Fixed(48.0)) }
+            draw_curve(s, w, std.num.max<f32>(110.0, h * 0.17), mut v)
         }
     }
 }
