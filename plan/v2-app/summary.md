@@ -1,5 +1,7 @@
 # window-side v2 app
 
+Host, VM and distro decisions. Rows about GPUI, `ksni` and platform crates describe the app before the Blood port; see `plan/blood-port/summary.md`.
+
 window-side becomes a general, easy-to-onboard dual-boot app for any Linux
 user: the native window is the whole product. Ubuntu, Arch (Omarchy) and Fedora
 are supported distros; Hyprland, KDE Plasma and GNOME are fully supported
@@ -21,7 +23,7 @@ desktops. The Omarchy panel stays an optional add-on, offered only on Omarchy.
 | Platform crates | **[chosen]** `zbus` for KWin and Mutter D-Bus (focus, refresh rate, tray host), `oo7` for the Secret Service (GNOME Keyring, KDE Wallet) instead of `secret-tool`, `notify-rust` for notifications instead of `notify-send`. GPUI stays on gpui-kit: other GPUI libraries target `gpui` 0.2 and cannot share its elements. |
 | Config | **[chosen]** `config.json` (machine) and `preferences.json` (portable), migrated once from TOML. `ws config path/show/get/set/validate/schema` print JSON; `set` validates, redefines stopped Windows for memory and CPU, and refuses disk, GPU and first-boot keys. `schemars` generates `config.schema.json`. |
 | Agent setup | **[chosen]** Welcome offers "Set up with an agent": installed Claude Code, Codex or OpenCode open in a terminal with `assets/agent-setup.md` as the prompt, or the prompt is copied. The agent stays read-only until the user approves `ws setup apply`. |
-| Install | **[chosen]** One command installs everything: it checks the environment (distro, desktop, Omarchy), installs packages with the native package manager, installs `ws` and its desktop entry, asks about the Omarchy panel on Omarchy, then opens the app. Running it again is the updater: it updates `ws`, adds missing packages and asks again for anything still not set up, such as a declined Omarchy panel. Machine changes (VM, boot entries) stay in onboarding. Package lists live once, in Rust. |
+| Install | **[chosen]** One command installs everything: it checks the environment (distro, desktop, Omarchy), installs packages with the native package manager, installs `ws` and its desktop entry, asks about the Omarchy panel on Omarchy, then opens the app. Running it again is the updater: it updates `ws`, adds missing packages and asks again for anything still not set up, such as a declined Omarchy panel. Machine changes (VM, boot entries) stay in onboarding. Package lists live once, in `app/detect/distro.blood`. |
 
 ## Order
 
@@ -51,7 +53,7 @@ desktops. The Omarchy panel stays an optional add-on, offered only on Omarchy.
    writer or privileged setup command was run on this host. GRUB/systemd-boot
    twins stay on the setup kernel and need setup again after kernel changes.
 7. One-command install. Done: `install.sh` updates the app and desktop entry,
-   calls `ws setup packages --install` for the single Rust package list, prints
+   calls `ws setup packages --install` for the single package list, prints
    environment facts and offers the optional Omarchy panel. `--yes`,
    `--no-plugin` and `--dry-run` support unattended installs and previews;
    skipped/declined panels are offered again. Machine setup stays in onboarding,

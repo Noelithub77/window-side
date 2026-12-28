@@ -87,15 +87,10 @@ runs. Disk and GPU values change system files, so they stay with
 ## Agent access
 
 The welcome screen detects Claude Code, Codex and OpenCode when installed.
-Selecting one copies [`assets/agent-setup.md`](../assets/agent-setup.md) so it can
-be pasted into that agent. The command does not launch a terminal or agent.
-The prompt keeps the agent read-only until you approve `ws setup apply`.
-
-The native API also exposes `launch_agent(agent)` separately: it opens the
-chosen agent in `xdg-terminal-exec`, then falls back to desktop terminals,
-with the setup prompt as one argument and its own process group.
-`agent_prompt(agent)` only returns text. Browser mocks and native fixtures
-resolve agent launches without starting processes.
+Selecting one opens it in a terminal with
+[`assets/agent-setup.md`](../assets/agent-setup.md) as its prompt; the same menu
+can copy the prompt instead. The prompt keeps the agent read-only until you
+approve `ws setup apply`.
 
 ```sh
 ws --help
@@ -115,7 +110,7 @@ server provisioning is separate. Neither shell path automatically enters the
 visible Windows desktop. GUI automation needs a signed-in interactive session.
 
 `ws sign-in setup` or Settings optionally stores a console credential in the
-Linux login keyring (GNOME Keyring or KDE Wallet). Native Windows auto-login stays off. Starting the VM
+Linux login keyring (GNOME Keyring or KDE Wallet) through `secret-tool`. Native Windows auto-login stays off. Starting the VM
 from an unlocked Linux session can then open the Windows desktop.
 
 The normal host profile keeps the GPU on Linux. The passthrough profile gives
@@ -131,8 +126,7 @@ resolution, and Windows scaling is set to the host display's (1.25 becomes
 125%). Settings hides the resolution buttons while Windows is on this display.
 The viewer passes the keyboard and theme settings itself: Insert toggles the
 overlay, left Ctrl+Alt toggles capture on release, Scroll Lock+F leaves
-fullscreen, Scroll Lock+Q closes the viewer, and Home reaches Windows. Overview
-lists these keys while the viewer's display is in use.
+fullscreen, Scroll Lock+Q closes the viewer, and Home reaches Windows.
 The app installer updates the viewer along with `ws`; a separate system client
 or personal `client.ini` is unnecessary. `ws looking-glass-setup` installs the
 matching Windows IDD. Host reboot is explicit.

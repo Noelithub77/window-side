@@ -8,7 +8,7 @@ if (( $# != 1 )) || [[ "$1" != /* || ( -e "$1" && ! -d "$1" ) ]]; then
 fi
 output=$1
 raw=/tmp/ws-landing/native
-binary="$root/target/debug/ws"
+binary="$root/target/ws"
 main_box="ws-landing-main-$$"
 tray_box="ws-landing-tray-$$"
 boxes=()
@@ -41,7 +41,7 @@ float_window() {
 
 boxes+=("$main_box")
 omabox up "$main_box" --stock-bar --net isolated --size 1600x1000@60 \
-  --seed "$binary:.local/bin/ws" --json > "$raw/main-box.json"
+  --seed "$binary:.local/bin/ws" --seed "$root/app/assets/fonts:.local/share/window-side/fonts" --json > "$raw/main-box.json"
 omabox run -b "$main_box" --env WS_GUI_FIXTURE=setup -d -- sh -c 'exec "$HOME/.local/bin/ws"'
 omabox wait -b "$main_box" --timeout 30s window class:ws >/dev/null
 float_window "$main_box" 1120 780
@@ -89,7 +89,7 @@ cp -- "$(omabox path -b "$main_box")/home/overview.mkv" "$raw/overview-clip.mkv"
 
 boxes+=("$tray_box")
 omabox up "$tray_box" --stock-bar --net isolated --size 1600x1000@60 \
-  --seed "$binary:.local/bin/ws" --json > "$raw/tray-box.json"
+  --seed "$binary:.local/bin/ws" --seed "$root/app/assets/fonts:.local/share/window-side/fonts" --json > "$raw/tray-box.json"
 omabox run -b "$tray_box" -d -- sh -c 'exec "$HOME/.local/bin/ws"'
 omabox wait -b "$tray_box" --timeout 30s window class:ws >/dev/null
 omabox wait -b "$tray_box" --timeout 20s cmd -- sh -c 'busctl --user --json=short get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems | grep -q StatusNotifierItem' >/dev/null

@@ -1,6 +1,6 @@
 # Port to Blood
 
-window-side is moving from Rust, Tauri and React to one Blood binary. The Rust app stays until the Blood one passes the same checks. Then it is deleted. Do not build the Rust app for this work.
+window-side is one Blood binary. It replaced a Rust, Tauri and React app in December 2026; that code is in Git history before the commit that removed it.
 
 ## Decisions
 
@@ -22,9 +22,8 @@ window-side is moving from Rust, Tauri and React to one Blood binary. The Rust a
 
 ## Open
 
-- Capturing the picture: libvirt for the normal display, the vendored Looking Glass viewer for the other. Neither is tried yet.
-- Installer, packages, `./ops`, CI and docs still build the Rust app. They switch next; Rust, Tauri and React go last.
-- Never tried against the real Windows: `secret-tool` sign-in, opening Looking Glass, and setup from the live window.
+- Never tried against the real Windows: `secret-tool` sign-in, opening Looking Glass, reading its picture, and setup from the live window.
+- Screen readers: the window describes its controls, but the build leaves out the D-Bus bridge that would announce them.
 
 ## Ported
 
@@ -39,6 +38,7 @@ window-side is moving from Rust, Tauri and React to one Blood binary. The Rust a
 
 ## How it runs
 
+- The picture of Windows is taken every six seconds while the window is open: the newest frame in Looking Glass's shared memory (`app/display/frame.blood`), or a libvirt screenshot. Updating the viewer may move that memory layout, so its version numbers are checked.
 - `app/live.blood` has two background tasks: one watches Windows every two seconds, one runs button actions. The window only copies finished results, so it never waits for libvirt.
 - `WS_GUI_FIXTURE=status` (or `stopped`, `unavailable`, ...) shows synthetic data and reaches nothing on the host. Without it the window is live.
-- `node scripts/assets.mjs` bundles the Windows scripts into `app/assets.blood`. Run it after editing them.
+- `./ops assets` bundles the Windows scripts into `app/assets.blood`. Run it after editing them.
