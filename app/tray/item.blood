@@ -1,0 +1,134 @@
+/// The tray icon and its menu, as the desktop's bar asks for them over D-Bus.
+namespace ws
+
+pub const APP_NAME: str = "io.github.Noelithub77.WindowSide"
+const APP_PATH: str = "/io/github/Noelithub77/WindowSide"
+const ITEM_PATH: str = "/StatusNotifierItem"
+const MENU_PATH: str = "/MenuBar"
+const ITEM: str = "org.kde.StatusNotifierItem"
+const MENU: str = "com.canonical.dbusmenu"
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+
+/// What someone chose in the tray, or a second `ws` asking for the window.
+@derive(Copy, Eq, Show)
+pub enum Wish { Show, Start, Open, Stop, Quit }
+
+pub struct Tray { state: VmState = .Unavailable, configured: bool = false, revision: u32 = 1 }
+
+fn Tray.label(t: Tray) -> str { "Windows · ${match t.state { .Running => "Running", .Stopped => "Stopped", .Paused => "Paused", .Stopping => "Stopping", .Unavailable => "Unavailable" }}" }
+
+/// A menu line; an empty label is a separator, and a line without a wish only informs.
+struct Line { id: i32, label: str = "", enabled: bool = true, wish: Option<Wish> = .None }
+
+fn Tray.lines(t: Tray) -> Vec<Line> {
+    let out: Vec<Line> = [Line { id: 1, label: t.label(), enabled: false }, Line { id: 2 }]
+    if t.state is .Running {
+        out.push(Line { id: 3, label: "Open Windows", wish: .Some(.Open) })
+        out.push(Line { id: 4, label: "Shut down", wish: .Some(.Stop) })
+    } else { out.push(Line { id: 5, label: "Start Windows", enabled: t.configured && t.state is .Stopped, wish: .Some(.Start) }) }
+    out.push(Line { id: 6 })
+    out.push(Line { id: 7, label: "Open window-side", wish: .Some(.Show) })
+    out.push(Line { id: 8, label: "Quit", wish: .Some(.Quit) })
+    out
+}
+
+fn Line.properties(l: Line) -> Value {
+    if l.label == "" { return .List("{sv}", [pair("type", .Text("separator"))]) }
+    .List("{sv}", [pair("label", .Text(l.label.replace("_", "__"))), pair("enabled", .Yes(l.enabled))])
+}
+
+/// One line, or for the root every line below it.
+fn Tray.layout(t: Tray, id: i32, depth: i32) -> Value {
+    let children: Vec<Value> = []
+    if id != 0 {
+        for l in t.lines() { if l.id == id { return .Group([.Int(id), l.properties(), .List("v", move children)]) } }
+        return .Group([.Int(id), .List("{sv}", []), .List("v", move children)])
+    }
+    if depth != 0 { for l in t.lines() { children.push(any(.Group([.Int(l.id), l.properties(), .List("v", [])]))) } }
+    .Group([.Int(0), .List("{sv}", [pair("children-display", .Text("submenu"))]), .List("v", move children)])
+}
+
+fn icon_pixels() -> Value {
+    let out: Vec<Value> = []
+    for (size, data) in TRAY_ICONS {
+        let raw = std.enc.base64_decode_vec(data, .Standard) catch { std.Malformed { .. } => continue }
+        out.push(.Group([.Int(size), .Int(size), .Bytes(move raw)]))
+    }
+    .List("(iiay)", move out)
+}
+
+const NO_PIXELS: str = "(iiay)"
+
+fn Tray.item_properties(t: Tray) -> Vec<Value> {
+    // A missing theme name can win over good pixels in some bars, so the name stays empty.
+    [
+        pair("Category", .Text("ApplicationStatus")), pair("Id", .Text("window-side")), pair("Title", .Text("window-side")), pair("Status", .Text("Active"))
+        pair("WindowId", .Int(0)), pair("IconName", .Text("")), pair("IconPixmap", icon_pixels()), pair("IconThemePath", .Text(""))
+        pair("OverlayIconName", .Text("")), pair("OverlayIconPixmap", .List(NO_PIXELS, [])), pair("AttentionIconName", .Text("")), pair("AttentionIconPixmap", .List(NO_PIXELS, [])), pair("AttentionMovieName", .Text(""))
+        pair("ToolTip", .Group([.Text(""), .List(NO_PIXELS, []), .Text("window-side"), .Text(t.label())])), pair("ItemIsMenu", .Yes(false)), pair("Menu", .Path(MENU_PATH))
+    ]
+}
+
+fn menu_properties() -> Vec<Value> { [pair("Version", .Count(3)), pair("TextDirection", .Text("ltr")), pair("Status", .Text("normal")), pair("IconThemePath", .List("s", []))] }
+
+/// The answer to a call: its values, and what the person wants when it was a click. `.None` for a call nobody here answers.
+fn Tray.answer(t: Tray, h: Head, mut args: Reader) -> Option<(Vec<Value>, Option<Wish>)> {
+    let name = h.member.clone()
+    if h.interface == PROPERTIES || (h.interface == "" && (name == "Get" || name == "GetAll")) {
+        let all = if args.text() == MENU { menu_properties() } else { t.item_properties() }
+        if name == "GetAll" { return .Some(([.List("{sv}", move all)], .None)) }
+        let wanted = args.text()
+        while all.len() > 0 {
+            let one = all.remove(0) catch { NotFound {} => break }
+            if move one is .Pair(key, value) && key == wanted { return .Some((move value, .None)) }
+        }
+        return .None
+    }
+    if h.path == APP_PATH { return if name == "Show" { .Some(([], .Some(.Show))) } else { .None } }
+    if h.path == ITEM_PATH {
+        if name == "Activate" || name == "SecondaryActivate" { return .Some(([], .Some(.Show))) }
+        return if name == "ContextMenu" || name == "Scroll" || name == "ProvideXdgActivationToken" { .Some(([], .None)) } else { .None }
+    }
+    if h.path != MENU_PATH { return .None }
+    if name == "GetLayout" { let id = args.int(); return .Some(([.Count(t.revision), t.layout(id, args.int())], .None)) }
+    if name == "GetGroupProperties" {
+        let out: Vec<Value> = []
+        for l in t.lines() { out.push(.Group([.Int(l.id), l.properties()])) }
+        return .Some(([.List("(ia{sv})", move out)], .None))
+    }
+    if name == "AboutToShow" { return .Some(([.Yes(false)], .None)) }
+    if name == "AboutToShowGroup" { return .Some(([.List("i", []), .List("i", [])], .None)) }
+    if name == "Event" { return .Some(([], t.clicked(mut args))) }
+    if name == "EventGroup" {
+        // Bars that group events send one click at a time.
+        let _ = args.count()
+        args.pad(8)
+        return .Some(([.List("i", [])], t.clicked(mut args)))
+    }
+    .None
+}
+
+fn Tray.clicked(t: Tray, mut args: Reader) -> Option<Wish> {
+    let id = args.int()
+    if args.text() != "clicked" { return .None }
+    for l in t.lines() { if l.id == id && l.enabled { return l.wish } }
+    .None
+}
+
+fn asked_of(t: Tray, path: str, member: str, body: Vec<Value>) -> Option<Wish> {
+    let .Some((h, r)) = read_message(message(Head { kind: .Call, path: path.clone(), interface: "x.y", member: member.clone() }, 1, body)) else { return .None }
+    let .Some((_, wish)) = t.answer(h, mut r) else { return .None }
+    wish
+}
+
+fn click(id: i32) -> Vec<Value> { [.Int(id), .Text("clicked"), any(.Int(0)), .Count(0)] }
+
+test "a click does what its line says, and a disabled line does nothing" {
+    let off = Tray { state: .Stopped, configured: true }
+    assert asked_of(off, MENU_PATH, "Event", click(5)) == .Some(.Start)
+    assert asked_of(Tray { state: .Stopped }, MENU_PATH, "Event", click(5)) is .None
+    assert asked_of(Tray { state: .Running }, MENU_PATH, "Event", click(4)) == .Some(.Stop) && asked_of(off, MENU_PATH, "Event", click(4)) is .None
+    assert asked_of(off, MENU_PATH, "Event", [.Int(8), .Text("hovered"), any(.Int(0)), .Count(0)]) is .None
+    assert asked_of(off, ITEM_PATH, "Activate", [.Int(0), .Int(0)]) == .Some(.Show) && asked_of(off, "/elsewhere", "Activate", []) is .None
+}

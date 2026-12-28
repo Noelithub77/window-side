@@ -1,0 +1,193 @@
+/// The D-Bus byte format: every value sits at a multiple of its own size, and a signature names the types.
+namespace ws
+
+/// One value. `List` says what it holds, so an empty one still has a type.
+pub enum Value {
+    Text(str), Path(str), Types(str)
+    Yes(bool), Int(i32), Count(u32), Byte(u8)
+    Bytes(Vec<u8>)
+    List(str, Vec<Value>)
+    Group(Vec<Value>)
+    /// A key and its value inside a dictionary.
+    Pair(str, Vec<Value>)
+    /// Any one value, with its type beside it.
+    Any(Vec<Value>)
+}
+
+fn Value.signature(v: Value) -> str {
+    match v {
+        .Text(_) => "s", .Path(_) => "o", .Types(_) => "g", .Yes(_) => "b", .Int(_) => "i", .Count(_) => "u", .Byte(_) => "y"
+        .Bytes(_) => "ay", .List(of, _) => "a$of", .Any(_) => "v"
+        .Group(parts) => "(${signature_of(parts)})"
+        .Pair(_, value) => "{s${signature_of(value)}}"
+    }
+}
+
+fn signature_of(parts: Vec<Value>) -> str {
+    let out = ""
+    for p in parts { out.push(p.signature()) }
+    out
+}
+
+pub fn any(move v: Value) -> Value { .Any([move v]) }
+pub fn pair(key: str, move v: Value) -> Value { .Pair(key.clone(), [any(move v)]) }
+
+fn pad(mut out: Vec<u8>, size: u64) { while out.len() % size != 0 { out.push(0u8) } }
+
+/// The same 32 bits, read with or without a sign.
+fn as_unsigned(n: i32) -> u32 { (n.to_i64() & 0xffffffff).to_u32() }
+fn as_signed(n: u32) -> i32 { if n < 0x80000000u32 { n.to_i32() } else { (n.to_i64() - 4294967296).to_i32() } }
+
+fn put32(mut out: Vec<u8>, n: u32) {
+    pad(mut out, 4)
+    for shift in [0u32, 8u32, 16u32, 24u32] { out.push(((n >> shift) & 0xffu32).to_u8()) }
+}
+
+fn set32(mut out: Vec<u8>, at: u64, n: u32) {
+    let shift: u32 = 0
+    for i in 0..4u64 { out[at + i] = ((n >> shift) & 0xffu32).to_u8(); shift += 8 }
+}
+
+fn put_text(mut out: Vec<u8>, s: str) {
+    put32(mut out, s.len().to_u32())
+    for b in std.bytes.of_str(s) { out.push(b) }
+    out.push(0u8)
+}
+
+fn put_types(mut out: Vec<u8>, s: str) {
+    out.push(s.len().to_u8())
+    for b in std.bytes.of_str(s) { out.push(b) }
+    out.push(0u8)
+}
+
+fn put(mut out: Vec<u8>, v: Value) {
+    match v {
+        .Text(s) => put_text(mut out, s)
+        .Path(s) => put_text(mut out, s)
+        .Types(s) => put_types(mut out, s)
+        .Yes(on) => put32(mut out, if on { 1 } else { 0 })
+        .Int(n) => put32(mut out, as_unsigned(n))
+        .Count(n) => put32(mut out, n)
+        .Byte(b) => out.push(b)
+        .Bytes(all) => { put32(mut out, all.len().to_u32()); for b in all { out.push(b) } }
+        .List(of, items) => {
+            put32(mut out, 0)
+            let size_at = out.len() - 4
+            // The padding before the first item is not part of the length.
+            if of.starts_with("(") || of.starts_with("{") { pad(mut out, 8) }
+            let start = out.len()
+            for one in items { put(mut out, one) }
+            set32(mut out, size_at, (out.len() - start).to_u32())
+        }
+        .Group(parts) => { pad(mut out, 8); for one in parts { put(mut out, one) } }
+        .Pair(key, value) => { pad(mut out, 8); put_text(mut out, key); for one in value { put(mut out, one) } }
+        .Any(value) => { put_types(mut out, signature_of(value)); for one in value { put(mut out, one) } }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Call, Answer, Failure, Signal }
+
+/// A message's address. Which parts are filled depends on its kind.
+@derive(Eq, Show)
+pub struct Head { kind: Kind, path: str = "", interface: str = "", member: str = "", to: str = "", sender: str = "", failure: str = "", answers: u32 = 0, no_answer: bool = false, types: str = "", serial: u32 = 0 }
+
+pub fn message(h: Head, serial: u32, body: Vec<Value>) -> Vec<u8> {
+    let content: Vec<u8> = []
+    for v in body { put(mut content, v) }
+    let kind = match h.kind { .Call => 1u8, .Answer => 2u8, .Failure => 3u8, .Signal => 4u8 }
+    let out: Vec<u8> = ['l', kind, if h.no_answer { 1u8 } else { 0u8 }, 1u8]
+    put32(mut out, content.len().to_u32())
+    put32(mut out, serial)
+    let fields: Vec<Value> = []
+    let texts: [(u8, str); 4] = [(2u8, h.interface.clone()), (3u8, h.member.clone()), (4u8, h.failure.clone()), (6u8, h.to.clone())]
+    if h.path != "" { fields.push(.Group([.Byte(1u8), any(.Path(h.path.clone()))])) }
+    for (code, value) in texts { if value != "" { fields.push(.Group([.Byte(code), any(.Text(value.clone()))])) } }
+    if h.answers != 0 { fields.push(.Group([.Byte(5u8), any(.Count(h.answers))])) }
+    if body.len() > 0 { fields.push(.Group([.Byte(8u8), any(.Types(signature_of(body)))])) }
+    put(mut out, .List("(yv)", move fields))
+    pad(mut out, 8)
+    for b in content { out.push(b) }
+    out
+}
+
+/// Walks received bytes. Reading past the end gives zeroes and marks the reader as failed.
+pub struct Reader { bytes: Vec<u8>, at: u64 = 0, failed: bool = false }
+
+fn Reader.byte(mut r: Reader) -> u8 {
+    if r.at >= r.bytes.len() { r.failed = true; return 0u8 }
+    r.at += 1
+    r.bytes[r.at - 1]
+}
+fn Reader.pad(mut r: Reader, size: u64) { while r.at % size != 0 { r.at += 1 } }
+pub fn Reader.count(mut r: Reader) -> u32 {
+    r.pad(4)
+    let n: u32 = 0
+    for shift in [0u32, 8u32, 16u32, 24u32] { n = n | (r.byte().to_u32() << shift) }
+    n
+}
+pub fn Reader.int(mut r: Reader) -> i32 { as_signed(r.count()) }
+fn Reader.letters(mut r: Reader, size: u64) -> str {
+    if r.at + size >= r.bytes.len() + 1 { r.failed = true; return "" }
+    let out: Vec<u8> = []
+    for _ in 0..size { out.push(r.byte()) }
+    let _ = r.byte()
+    std.text.from_utf8_lossy(out)
+}
+pub fn Reader.text(mut r: Reader) -> str { let size = r.count().to_u64(); r.letters(size) }
+fn Reader.types(mut r: Reader) -> str { let size = r.byte().to_u64(); r.letters(size) }
+
+/// How long the message at the start of `bytes` is, once its first sixteen bytes are here.
+pub fn message_size(bytes: Vec<u8>) -> Option<u64> {
+    if bytes.len() < 16 { return .None }
+    let r = Reader { bytes: bytes.clone(), at: 4 }
+    let body = r.count().to_u64()
+    r.at = 12
+    let fields = r.count().to_u64()
+    .Some((16 + fields + 7) / 8 * 8 + body)
+}
+
+/// The address of one whole message, and a reader placed at its body. `.None` for bytes this end cannot read.
+pub fn read_message(bytes: Vec<u8>) -> Option<(Head, Reader)> {
+    if bytes.len() < 16 || bytes[0] != 'l' { return .None }
+    let kind: Kind = match bytes[1] { 1u8 => .Call, 2u8 => .Answer, 3u8 => .Failure, 4u8 => .Signal, _ => return .None }
+    let r = Reader { bytes: bytes.clone(), at: 8 }
+    let h = Head { kind, serial: r.count(), no_answer: (bytes[2] & 1u8) == 1u8 }
+    let end = 16 + r.count().to_u64()
+    while r.at < end && !r.failed {
+        r.pad(8)
+        let code = r.byte()
+        let types = r.types()
+        if types == "s" || types == "o" {
+            let value = r.text()
+            if code == 1u8 { h.path = value } else if code == 2u8 { h.interface = value } else if code == 3u8 { h.member = value } else if code == 4u8 { h.failure = value } else if code == 6u8 { h.to = value } else if code == 7u8 { h.sender = value }
+        }
+        else if types == "g" { h.types = r.types() }
+        else if types == "u" { let n = r.count(); if code == 5u8 { h.answers = n } }
+        else { return .None }
+    }
+    if r.failed { return .None }
+    r.at = end
+    r.pad(8)
+    .Some((h, r))
+}
+
+test "a message survives the trip, padding included" {
+    let sent = message(Head { kind: .Call, path: "/a", interface: "x.y", member: "Do", to: ":1.2" }, 7, [.Text("héllo"), .Int(-5), .List("{sv}", [pair("k", .Yes(true))]), .Count(9)])
+    assert message_size(sent) == .Some(sent.len())
+    let .Some((h, r)) = read_message(sent) else { assert false; return }
+    assert h.path == "/a" && h.interface == "x.y" && h.member == "Do" && h.to == ":1.2" && h.types == "sia{sv}u" && h.serial == 7
+    assert r.text() == "héllo" && r.int() == -5
+    // The list's own length counts from its first item, not from the padding before it.
+    assert r.count() == 16
+}
+
+test "cut or foreign bytes are refused without reading past the end" {
+    let sent = message(Head { kind: .Signal, path: "/a", interface: "x.y", member: "Do" }, 1, [.Text("abc")])
+    assert message_size([1u8, 2u8]) is .None && read_message([]) is .None
+    let cut: Vec<u8> = []
+    for i in 0..30u64 { cut.push(sent[i]) }
+    assert read_message(cut) is .None
+    let r = Reader { bytes: [9u8, 0u8, 0u8, 0u8, 'a'] }
+    assert r.text() == "" && r.failed
+}

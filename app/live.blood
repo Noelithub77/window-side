@@ -10,6 +10,8 @@ pub struct Live {
     working: bool = false
     problem: Option<str> = .None
     desk: Desk = Desk {}
+    /// The window is open, so readings from inside Windows are worth asking for.
+    watched: bool = true
     /// Whether the Windows password is in the keyring; `.None` when it cannot be asked.
     saved: Option<bool> = .None
 }
@@ -25,7 +27,8 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
     loop {
         let status = read_status()
         let reading: Option<Snapshot> = .None
-        if status.vm is .Some(vm) && status.state is .Running {
+        let watched = live.with_mutex { mut l => l.watched }
+        if watched && status.vm is .Some(vm) && status.state is .Running {
             reading = try { .Some(read_guest(vm.name)?) } catch { Problem { .. } => .None }
         }
         let at = std.sys.Clock.now().to_f64() / 1e9

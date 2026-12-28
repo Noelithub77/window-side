@@ -7,7 +7,7 @@ if (( $# != 2 )) || [[ "$1" != --output || "$2" != /* || "$2" == *[$'\n\r\t']* |
   exit 2
 fi
 output=$2
-binary="$root/target/debug/ws"
+binary="${WS_TEST_BINARY:-$root/target/ws}"
 for command in omabox busctl jq pgrep timeout; do
   command -v "$command" >/dev/null || { echo "Missing test tool: $command" >&2; exit 1; }
 done
@@ -49,17 +49,17 @@ state() {
   local count
   count=$(inside sh -c 'pgrep -xc ws || true')
   jq -n --argjson processes "$count" --slurpfile clients "$output/$label-clients.json" \
-    '{processes:$processes, windows:([$clients[0][] | select(.class == "ws")] | length)}' > "$output/$label-state.json"
+    '{processes:$processes, windows:([$clients[0][] | select(.class == "window-side")] | length)}' > "$output/$label-state.json"
 }
 shot() { omabox shot -b "$box" --window class:window-side -o "$output/$1.png" >/dev/null; }
-wait_exit() { omabox wait -b "$box" --timeout 15s cmd -- sh -c '! pgrep -x ws >/dev/null' >/dev/null; }
+wait_exit() { omabox wait -b "$box" --timeout 15s until -- sh -c '! pgrep -x ws >/dev/null' >/dev/null; }
 
 stage=stock-bar-start
 box="window-side-tray-bar-$$"
 boxes+=("$box")
-omabox up "$box" --stock-bar --net isolated --size 1280x900@60 --seed "$binary:.local/bin/ws" --json > "$output/stock-bar-box.json"
+omabox up "$box" --stock-bar --net isolated --size 1280x900@60 --seed "$binary:.local/bin/ws" --seed "$root/app/assets/fonts:.local/share/window-side/fonts" --json > "$output/stock-bar-box.json"
 start
-omabox wait -b "$box" --timeout 20s cmd -- sh -c 'busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems | grep -q /StatusNotifierItem' >/dev/null
+omabox wait -b "$box" --timeout 20s until -- sh -c 'busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems | grep -q /StatusNotifierItem' >/dev/null
 stage=stock-bar-menu
 bus get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems > "$output/registered-items.json"
 item=$(jq -er '[.. | strings | select(contains("/StatusNotifierItem"))] | if length == 1 then .[0] else error("Expected exactly one tray item") end' "$output/registered-items.json")
@@ -73,7 +73,7 @@ bus get-property "$service" "$item_path" org.kde.StatusNotifierItem IconPixmap >
 jq -e '(.data | map(.[0]) == [22,32,48]) and
   (.data | all(.[]; .[0] == .[1] and (.[2] | length) == (.[0] * .[1] * 4)))' "$output/icon-pixmap.json" >/dev/null
 # Reveal the stock 1280px bar's tray drawer before capturing the icon.
-omabox pointer -b "$box" -- move 1177 12 sleep 800 move 1152 12 sleep 100
+omabox pointer -b "$box" -- move 1177 12 sleep 800ms move 1152 12 sleep 100ms
 omabox shot -b "$box" -o "$output/tray-screen.png" >/dev/null
 bus get-property "$service" "$item_path" org.kde.StatusNotifierItem Menu > "$output/menu-path.json"
 menu=$(jq -er '[.. | strings | select(startswith("/"))] | .[0]' "$output/menu-path.json")
@@ -109,7 +109,7 @@ jq -e '.processes == 0 and .windows == 0' "$output/stock-bar-quit-state.json" >/
 stage=no-host-start
 box="window-side-tray-none-$$"
 boxes+=("$box")
-omabox up "$box" --no-shell --net isolated --size 1280x900@60 --seed "$binary:.local/bin/ws" --json > "$output/no-host-box.json"
+omabox up "$box" --no-shell --net isolated --size 1280x900@60 --seed "$binary:.local/bin/ws" --seed "$root/app/assets/fonts:.local/share/window-side/fonts" --json > "$output/no-host-box.json"
 # No shell means no StatusNotifierWatcher, which is explicitly checked inside the box.
 inside busctl --user --json=short list > "$output/no-host-bus.json"
 jq -e '[.. | strings] | index("org.kde.StatusNotifierWatcher") == null' "$output/no-host-bus.json" >/dev/null

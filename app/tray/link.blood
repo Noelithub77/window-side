@@ -1,0 +1,149 @@
+/// The connection to the session bus: one name for the running app, and its tray icon.
+namespace ws
+
+/// Everything about the connection except the socket itself, which the window loop owns.
+pub struct Link {
+    tray: Tray = Tray {}
+    /// A bar shows the icon, so the app can live on without its window.
+    online: bool = false
+    /// The bus went away; the app keeps working without it.
+    lost: bool = false
+    serial: u32 = 0
+    registering: u32 = 0
+    waiting: Vec<u8> = []
+}
+
+fn Link.send(mut l: Link, fd: std.os.Fd, h: Head, body: Vec<Value>) -> u32 needs { std.sys.Net } {
+    l.serial += 1
+    std.sys.Net.send(fd, message(h, l.serial, body)) catch { std.sys.IoError { .. } => l.lost = true }
+    l.serial
+}
+
+fn call(to: str, path: str, interface: str, member: str) -> Head { Head { kind: .Call, to: to.clone(), path: path.clone(), interface: interface.clone(), member: member.clone() } }
+
+fn bus_call(member: str) -> Head { call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", member) }
+
+/// The session bus's socket. Only path addresses are read, which every current desktop uses.
+fn bus_path() -> str needs { std.sys.Env } {
+    let address = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    for one in address.split(";") { if after(one, "unix:path=") is .Some(rest) { return rest.split(",")[0].clone() } }
+    if address == "" { "${runtime_dir()}/bus" } else { "" }
+}
+
+fn hex(s: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(s) { for half in [b >> 4u8, b & 15u8] { out.push("0123456789abcdef"[half.to_u64()..half.to_u64() + 1]) } }
+    out
+}
+
+/// Waits for bytes and adds them to `into`; zero means the other end has gone.
+fn receive(fd: std.os.Fd, mut into: Vec<u8>) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    let size = std.sys.Net.recv(fd, mut got)?
+    for b in got.view_of() { into.push(b) }
+    size
+}
+
+/// Connects and signs in, or `.None` when there is no session bus.
+pub fn open_bus() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Unix } {
+    let path = bus_path()
+    if path == "" { return .None }
+    let uid = (text("id", ["-u"]) catch { Problem { .. } => return .None }).trim().clone()
+    let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { .. } => return .None }
+    let welcome: Vec<u8> = []
+    let signed_in = try {
+        std.sys.Net.send(fd, std.bytes.of_str("\0AUTH EXTERNAL ${hex(uid)}\r\n"))?
+        // The answer is one line, and nothing follows it until BEGIN.
+        while welcome.len() == 0 || welcome[welcome.len() - 1] != '\n' { if receive(fd, mut welcome)? == 0 { break } }
+        std.sys.Net.send(fd, std.bytes.of_str("BEGIN\r\n"))?
+        std.text.from_utf8_lossy(welcome).starts_with("OK ")
+    } catch { std.sys.IoError { .. } => false }
+    if signed_in { return .Some(move fd) }
+    std.sys.Net.close(move fd) catch { std.sys.IoError { .. } => return .None }
+    .None
+}
+
+/// Takes the app's name on the bus. False when another window-side has it, which is then asked to show itself.
+pub fn Link.claim(mut l: Link, fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let _ = l.send(fd, bus_call("Hello"), [])
+    // Four asks to fail rather than queue behind the owner.
+    let asked = l.send(fd, bus_call("RequestName"), [.Text(APP_NAME), .Count(4)])
+    let owner = l.wait_for(fd, asked)
+    if owner == .Some(3) {
+        let show = call(APP_NAME, APP_PATH, APP_NAME, "Show")
+        show.no_answer = true
+        let _ = l.send(fd, show, [])
+        return false
+    }
+    let _ = l.send(fd, bus_call("AddMatch"), [.Text("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='$WATCHER'")])
+    l.register(fd)
+    true
+}
+
+fn Link.register(mut l: Link, fd: std.os.Fd) needs { std.sys.Net } { l.registering = l.send(fd, call(WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem"), [.Text(APP_NAME)]) }
+
+/// The number a call answers with. Used only before the window opens, when nothing else is expected.
+fn Link.wait_for(mut l: Link, fd: std.os.Fd, serial: u32) -> Option<u32> needs { std.sys.Net } {
+    loop {
+        while l.next_message() is .Some((h, r)) { if h.answers == serial { let r = r; return if h.kind is .Answer { .Some(r.count()) } else { .None } } }
+        let got = receive(fd, mut l.waiting) catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { l.lost = true; return .None }
+    }
+}
+
+fn Link.next_message(mut l: Link) -> Option<(Head, Reader)> {
+    let size = message_size(l.waiting)?
+    if l.waiting.len() < size { return .None }
+    let one: Vec<u8> = []
+    let rest: Vec<u8> = []
+    for i in 0..l.waiting.len() { if i < size { one.push(l.waiting[i]) } else { rest.push(l.waiting[i]) } }
+    l.waiting = move rest
+    let read = read_message(one)
+    // Bytes that make no sense mean the two ends no longer agree on where messages start.
+    if read.is_none() { l.lost = true }
+    read
+}
+
+/// Reads what has arrived, answers it, and returns what people asked for.
+pub fn Link.pump(mut l: Link, fd: std.os.Fd) -> Vec<Wish> needs { std.sys.Net } {
+    let wishes: Vec<Wish> = []
+    let got = receive(fd, mut l.waiting) catch { std.sys.IoError { .. } => 0 }
+    if got == 0 { l.lost = true; l.online = false; return wishes }
+    while l.next_message() is .Some((h, r)) { if l.handle(fd, h, r) is .Some(w) { wishes.push(w) } }
+    if l.lost { l.online = false }
+    wishes
+}
+
+fn Link.handle(mut l: Link, fd: std.os.Fd, h: Head, reader: Reader) -> Option<Wish> needs { std.sys.Net } {
+    let r = Reader { bytes: reader.bytes.clone(), at: reader.at }
+    match h.kind {
+        .Answer => { if h.answers == l.registering { l.online = true }; .None }
+        .Failure => { if h.answers == l.registering { l.online = false }; .None }
+        .Signal => {
+            if h.member != "NameOwnerChanged" || r.text() != WATCHER { return .None }
+            let _ = r.text()
+            // A restarted bar starts empty, so the icon is announced again.
+            if r.text() == "" { l.online = false } else { l.register(fd) }
+            .None
+        }
+        .Call => {
+            let back = Head { kind: .Answer, to: h.sender.clone(), answers: h.serial }
+            let .Some((body, wish)) = l.tray.answer(h, mut r) else {
+                if !h.no_answer { let _ = l.send(fd, Head { kind: .Failure, failure: "org.freedesktop.DBus.Error.UnknownMethod", ..back }, [.Text("window-side has no ${h.member} here")]) }
+                return .None
+            }
+            if !h.no_answer { let _ = l.send(fd, back, body) }
+            wish
+        }
+    }
+}
+
+/// Tells the bar when Windows' state changed.
+pub fn Link.show_state(mut l: Link, fd: std.os.Fd, state: VmState, configured: bool) needs { std.sys.Net } {
+    if l.lost || (l.tray.state == state && l.tray.configured == configured) { return }
+    l.tray.state = state
+    l.tray.configured = configured
+    l.tray.revision += 1
+    let _ = l.send(fd, Head { kind: .Signal, path: ITEM_PATH, interface: ITEM, member: "NewToolTip" }, [])
+    let _ = l.send(fd, Head { kind: .Signal, path: MENU_PATH, interface: MENU, member: "LayoutUpdated" }, [.Count(l.tray.revision), .Int(0)])
+}

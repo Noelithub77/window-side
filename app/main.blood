@@ -11,18 +11,22 @@ priv fn fonts(dir: str) -> ui.app.FontSet {
     set
 }
 
-priv fn shell(_s: ws.gui.App, mut sh: ui.app.Shell<ui.app.Main, ws.gui.Msg>) {
-    sh.window_with(ui.app.MAIN, "window-side", ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size.new(1180.0, 800.0), min: .Some(ui.app.Size.new(900.0, 620.0)) }
-        capacity: 1024
-    })
-    sh.every("tick", std.time.seconds(1), .Tick)
+priv fn shell(s: ws.gui.App, mut sh: ui.app.Shell<ui.app.Main, ws.gui.Msg>) {
+    if s.shown {
+        sh.window_with(ui.app.MAIN, "window-side", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size.new(1180.0, 800.0), min: .Some(ui.app.Size.new(900.0, 620.0)) }
+            capacity: 1024
+        })
+        sh.on_close(.Close)
+    }
+    if s.bus >= 0 { sh.fd(s.bus, .BusReady) }
+    sh.every("tick", std.time.seconds(if s.shown { 1 } else { 2 }), .Tick)
 }
 
 priv fn draw(_w: ui.app.Main, s: ws.gui.App, mut v: ui.View<ws.gui.Msg>) { ws.gui.draw(s, mut v) }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Clock.Live, std.tasks.PoolTasks, ui.WindowHost } {
         let args: Vec<str> = []
         while std.sys.Env.arg(args.len()) is .Some(word) { args.push(word) }
         // Background tasks may not touch the process environment, so everything reads one copy of it.
@@ -32,28 +36,32 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
-    let state = match std.sys.Env.var("WS_GUI_FIXTURE") {
-        .Some(scenario) => match move ws.gui.App.fixture(scenario) {
-            .Some(app) => move app
-            .None => {
-                std.sys.Stdio.eprintln("window-side: Unknown GUI fixture: $scenario")
-                return 1
-            }
-        }
-        .None => ws.gui.App.live()
-    }
+priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } {
     let live = std.sync.Shared.new_mutex<Live>(Live {})
     defer live.release_mutex()
     let asked = std.sync.Channel.unbounded<Action>()
     defer asked.release()
-    if state.fixture { return window(move state, live, asked) }
+    let link = Link { lost: true }
+    let fixture = std.sys.Env.var("WS_GUI_FIXTURE")
+    let bus: Option<std.os.Fd> = if fixture is .Some(_) { .None } else { open_bus() }
+    defer close_bus(move bus)
+    if fixture is .Some(scenario) {
+        return match move ws.gui.App.fixture(scenario) {
+            .Some(app) => window(move app, live, asked, bus, mut link)
+            .None => { std.sys.Stdio.eprintln("window-side: Unknown GUI fixture: $scenario"); 1 }
+        }
+    }
+    if bus is .Some(fd) {
+        link = Link {}
+        // Another window-side is running, and now shows itself.
+        if !link.claim(fd) { return 0 }
+    } else { std.sys.Stdio.eprintln("window-side: running without a session bus, so without a tray icon") }
     scope {
         let stop = std.tasks.scope_token()
         let watcher = fork { let mine = live.share(); defer mine.release_mutex(); watch(mine, stop) }
         let actor = fork { let mine = live.share(); defer mine.release_mutex(); act(mine, asked) }
-        let code = window(move state, live, asked)
-        // Closing the window mid-launch still finishes the launch; only the watching stops at once.
+        let code = window(ws.gui.App.live(), live, asked, bus, mut link)
+        // Quitting mid-launch still finishes the launch; only the watching stops at once.
         asked.close()
         actor.join_ok()
         stop.cancel()
@@ -62,38 +70,62 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Pr
     }
 }
 
-priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
-    let font_dir = std.sys.Env.var("WS_FONT_DIR") ?? "app/assets/fonts"
-    let picture: Option<ws.gui.Picture> = .None
-    if std.sys.Env.var("WS_PICTURE") is .Some(path) {
-        let empty: Vec<u8> = []
-        let data = std.sys.Fs.read(path) catch {
-            _ => {
-                std.sys.Stdio.eprintln("window-side: Could not read the saved picture at $path")
-                move empty
-            }
-        }
-        picture = ws.gui.Picture.decode(data)
-    }
+priv fn close_bus(move bus: Option<std.os.Fd>) needs { std.sys.Net } {
+    if move bus is .Some(fd) { std.sys.Net.close(move fd) catch { std.sys.IoError { .. } => return } }
+}
+
+/// Beside an installed ws in `share`, or in the source folder it was built from.
+priv fn font_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("WS_FONT_DIR") is .Some(given) { return given }
+    let home = folder_of(own_program() catch { Problem { .. } => "/usr/bin/ws" })
+    for folder in ["$home/../share/window-side/fonts", "$home/../app/assets/fonts"] { if exists(folder) { return folder.clone() } }
+    "/usr/share/window-side/fonts"
+}
+
+/// Runs the window, and the tray icon while the window is closed.
+priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>, bus: Option<std.os.Fd>, mut link: Link) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, ui.WindowHost } {
     let r = ui.app.Runner.open<ui.app.Main, ws.gui.Msg>()
     defer r.close()
-    r.set_fonts(fonts(font_dir))
+    r.set_quit_policy(.Explicit)
+    r.set_fonts(fonts(font_folder()))
     let seen: u64 = 0
+    let tried = false
+    if bus is .Some(fd) { state.bus = fd.borrow().raw_fd() }
     while r.next(mut state, shell, draw, ws.gui.update) {
+        if r.open_error_count() > 0 {
+            std.sys.Stdio.eprintln("window-side: The window could not open on this display")
+            return 1
+        }
         let wanted = state.asked.clone()
         if move wanted is .Some(action) {
             state.asked = .None
-            live.with_mutex { mut l => l.working = true }
-            let _ = asked.send(move action)
+            request(live, asked, move action)
         }
         if state.pasting {
             state.pasting = false
             let _ = r.with_window(ui.app.MAIN) { mut w => if w.clipboard_read() is .Some(text) { state.type_in(text) } }
             r.invalidate(ui.app.MAIN)
         }
-        live.with_mutex { mut l => if l.seen != seen { seen = l.seen; state.accept(l) } }
-        if state.picture.is_none() && picture is .Some(_) {
-            if move picture is .Some(p) {
+        live.with_mutex { mut l =>
+            l.watched = state.shown
+            if l.seen != seen { seen = l.seen; state.accept(l) }
+        }
+        if bus is .Some(fd) {
+            if state.bus_ready {
+                state.bus_ready = false
+                for wish in link.pump(fd) { if grant(wish, mut state, live, asked) { return 0 } }
+                r.invalidate_all()
+            }
+            if link.lost { state.bus = -1 }
+            link.show_state(fd, state.status.state, state.status.vm is .Some(_))
+        }
+        state.in_tray = link.online
+        // Without a bar to bring the window back, a hidden app would be stuck.
+        if !state.shown && !link.online { return 0 }
+        if !state.shown { tried = false }
+        if state.shown && !tried && r.is_open(ui.app.MAIN) {
+            tried = true
+            if std.sys.Env.var("WS_PICTURE") is .Some(path) && load_picture(path) is .Some(p) {
                 let soft = p.asleep()
                 soft.melt(0.40, 0.98)
                 p.melt(0.20, 0.76)
@@ -103,8 +135,38 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
                 }
                 r.invalidate(ui.app.MAIN)
             }
-            picture = .None
         }
     }
     0
+}
+
+priv fn request(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>, move action: Action) {
+    live.with_mutex { mut l => l.working = true }
+    let _ = asked.send(move action)
+}
+
+/// Does what the tray asked for. True means quit.
+priv fn grant(wish: Wish, mut state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Channel<Action>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match wish {
+        .Quit => return true
+        .Show => {
+            // An open window is brought forward; a closed one opens in front by itself.
+            if state.shown { let _ = raise(Target { program: "ws", classes: ["window-side"] }) }
+            state.shown = true
+        }
+        .Start => request(live, asked, .Launch)
+        .Open => request(live, asked, .Open)
+        .Stop => request(live, asked, .Stop)
+    }
+    false
+}
+
+priv fn load_picture(path: str) -> Option<ws.gui.Picture> needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("window-side: Could not read the saved picture at $path")
+            return .None
+        }
+    }
+    ws.gui.Picture.decode(data)
 }

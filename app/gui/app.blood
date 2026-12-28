@@ -24,6 +24,7 @@ pub enum Msg {
     Change, SetUpLookingGlass, AddPanel
     Size(u64), Appear(ws.Appearance)
     Type(str), Erase, Paste, Typing(bool), SavePassword, Forget
+    Close, Quit, BusReady
     Done
 }
 
@@ -54,6 +55,12 @@ pub struct App {
     problem: Option<str> = .None
     /// No answer from libvirt yet.
     waiting: bool = false
+    /// Closing the window keeps the app in the tray while a bar shows its icon.
+    shown: bool = true
+    in_tray: bool = false
+    /// The session bus's descriptor, or -1 without one, and whether it has something to read.
+    bus: i32 = -1
+    bus_ready: bool = false
     /// The newest picture of Windows, kept from the last session while it is off.
     picture: ui.ImageId = ui.ImageId.none()
     asleep: ui.ImageId = ui.ImageId.none()
@@ -156,6 +163,9 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 _ => {}
             }
         }
+        .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.picture = ui.ImageId.none(); s.asleep = ui.ImageId.none() } else { cmds.quit() }
+        .Quit => cmds.quit()
+        .BusReady => s.bus_ready = true
         .Launch => s.start("Starting", .Launch, .Launch, mut cmds)
         .Console => s.start("Opening", .Open, .Console, mut cmds)
         .Stop => s.start("Shutting down", .Stop, .Stop, mut cmds)
