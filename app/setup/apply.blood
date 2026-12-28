@@ -1,0 +1,58 @@
+/// The user's side of applying a plan: one admin prompt for the system, then the config and the VM.
+namespace ws
+
+pub const PANEL_ID: str = "noel.window-side"
+
+/// Writes a file only this user can read, in a folder only this user can open.
+pub fn save_private(path: str, contents: str) needs { std.sys.Fs } fails { Problem } {
+    let folder = folder_of(path)
+    if !exists(folder) {
+        std.sys.Fs.make_dir_all(folder_of(folder)) catch { e => fail io_problem("Could not create $folder", e) }
+        std.sys.Fs.create_dir_mode(folder, 0o700) catch { e => fail io_problem("Could not create $folder", e) }
+    }
+    std.sys.Fs.write(path, std.slice.to_vec(std.bytes.of_str(contents))) catch { e => fail io_problem("Could not save $path", e) }
+}
+
+pub fn runtime_dir() -> str needs { std.sys.Env } { std.sys.Env.var("XDG_RUNTIME_DIR") ?? std.sys.Env.var("TMPDIR") ?? "/tmp" }
+
+pub fn own_program() -> str needs { std.sys.Process } fails { Problem } { std.sys.Process.self_path() catch { e => fail io_problem("Could not find the ws program", e) } }
+
+pub fn apply_plan(p: Plan) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    if is_on(p.config.vm.name) { fail problem("Stop Windows before changing its setup.") }
+    let file = "${runtime_dir()}/window-side-setup.json"
+    std.sys.Fs.remove_tree(file) catch { e => fail io_problem("Could not clear $file", e) }
+    save_private(file, std.json.encode(p.root))?
+    let ran = try output("pkexec", [own_program()?, "setup", "root", file.clone()])
+    std.sys.Fs.remove(file) catch { e => fail io_problem("Could not remove $file", e) }
+    let result = ran?
+    if !succeeded(result) { fail Problem { text: "System setup failed: ${result.stderr.trim()}" } }
+    let made = std.json.decode<Entries>(result.stdout) catch { std.json.Bad { .. } => Entries {} }
+    let config = p.config.clone()
+    if made.normal_entry is .Some(normal) && made.gpu_entry is .Some(gpu) { config.boot = BootConfig { normal_entry: normal.clone(), gpu_entry: gpu.clone() } }
+    config.save()?
+    save_text(domain_file(), p.domain_xml)?
+    let _ = virsh(["define", "--validate", domain_file()]) catch { e => fail e.because("libvirt rejected the VM definition") }
+    if p.plugin { let _ = add_panel()? }
+}
+
+fn is_link(path: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }).kind is .Symlink }
+
+/// Installs the bundled Omarchy panel; false when its folder or files are links kept elsewhere, such as in dotfiles.
+pub fn add_panel() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let folder = "${std.sys.Env.var("HOME") ?? ""}/.config/omarchy/plugins/$PANEL_ID"
+    let linked = is_link(folder)
+    for (name, _) in PANEL_FILES { if is_link("$folder/$name") { linked = true } }
+    if linked { return false }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail io_problem("Could not create $folder", e) }
+    for (name, contents) in PANEL_FILES { save_text("$folder/$name", contents)? }
+    let _ = text("omarchy", ["plugin", "enable", PANEL_ID]) catch { e => fail e.because("Could not enable the Omarchy plugin") }
+    true
+}
+
+/// Asks for the admin password, then restarts Linux into the entry for `profile`.
+pub fn restart_into(c: Config, profile: BootProfile) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    if is_on(c.vm.name) { fail problem("Stop Windows before rebooting between GPU profiles.") }
+    let entry = if profile is .Gpu { c.boot.gpu_entry.clone() } else { c.boot.normal_entry.clone() }
+    notify(.Critical, "Rebooting into the ${if profile is .Gpu { "GPU" } else { "normal" }} profile.")
+    let _ = text("pkexec", [own_program()?, "reboot-root", entry]) catch { e => fail e.because("Could not restart Linux") }
+}

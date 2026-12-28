@@ -1,0 +1,130 @@
+/// The first boot: a compatible start, the drivers, then the switch to VirtIO with a way back.
+namespace ws
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct FirstBootReport { environment: str = "window-side-libvirt", domain: str, stage: FirstBootStage, storage_ready: Option<bool> = .None, network_ready: Option<bool> = .None }
+
+/// What Windows says about its own drivers and who is signed in.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+struct GuestReport { user: str, storage_ready: bool, network_ready: bool, applied: bool }
+
+fn GuestReport.stage(g: GuestReport) -> FirstBootStage { if !g.storage_ready || !g.network_ready { .Drivers } else if g.user.trim() == "" { .SignIn } else { .Ready } }
+
+fn read_drivers(domain: str, apply: bool) -> GuestReport needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let printed = powershell_ok(domain, FIRST_BOOT_PS1, if apply { "-Apply" } else { "" }, 90)?
+    std.json.decode<GuestReport>(printed.trim()) catch { std.json.Bad { .. } => fail problem("Windows returned an invalid first-boot report") }
+}
+
+pub fn first_boot_status(c: Config) -> FirstBootReport needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let report = FirstBootReport { domain: c.vm.name.clone(), stage: .Start }
+    if !c.needs_first_boot() { report.stage = .Complete }
+    else if c.gpu is .Some(_) && boot_profile(c.gpu) != .Some(.Gpu) { report.stage = .GpuBoot }
+    else if is_on(c.vm.name) {
+        report.stage = .Drivers
+        if ping(c.vm.name) {
+            let guest = read_drivers(c.vm.name, false)?
+            report.stage = guest.stage()
+            report.storage_ready = .Some(guest.storage_ready)
+            report.network_ready = .Some(guest.network_ready)
+        }
+    }
+    report
+}
+
+fn first_boot_lock() -> std.sys.Fs.Lock needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let state = state_dir()
+    std.sys.Fs.make_dir_all(state) catch { e => fail io_problem("Could not create $state", e) }
+    let found = std.sys.Fs.try_lock_path("$state/first-boot.lock") catch { e => fail io_problem("Could not lock first boot", e) }
+    match move found { .Some(lock) => move lock, .None => fail problem("Another first-boot operation is in progress") }
+}
+
+/// Starts only the compatible boot, and returns without waiting for a guest agent that is not there yet.
+pub fn start_first_boot(c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let lock = first_boot_lock()?
+    defer lock.release()
+    if !c.needs_first_boot() { fail problem("First boot is already complete; use ws start") }
+    start_windows(c, boot_profile(c.gpu))?
+    prime_storage(c.vm.name)?
+    attach_drivers(c.vm.name)?
+    open_console(c.vm.name)?
+}
+
+const OLD_CONFIG: str = "first-boot-config-before.json"
+const OLD_DOMAIN: str = "first-boot-domain-before.xml"
+
+/// Sets Windows up, closes it, moves it to VirtIO while it is off and starts it again.
+pub fn finish_first_boot(c: Config) -> FirstBootReport needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let lock = first_boot_lock()?
+    defer lock.release()
+    if !c.needs_first_boot() { return first_boot_status(c)? }
+    let domain = c.vm.name
+    if !is_on(domain) { fail problem("Start first boot before finishing setup") }
+    if !ping(domain) { fail problem("Install the guest tools from the driver CD, then retry") }
+    let profile = boot_profile(c.gpu)
+    if c.gpu is .Some(_) && profile != .Some(.Gpu) { fail problem("Finish graphics setup in the GPU boot profile; shut down Windows, then use ws reboot gpu") }
+    prime_storage(domain)?
+    let guest = read_drivers(domain, false)?
+    if !(guest.stage() is .Ready) { fail problem("Install the VirtIO guest tools and sign in to Windows before finishing setup") }
+    let next = c.clone()
+    next.vm.virtio = true
+    next.windows.provisioned = false
+    let account = guest.user.split("\\")
+    next.windows.user = account[account.len() - 1].clone()
+    let found = detect()?
+    // Existing choices only come back for the very same Windows partition.
+    let same = false
+    for w in found.windows { if w.filesystem_uuid == c.disk.windows_partition_uuid { same = true } }
+    if !same { fail problem("The configured Windows install was not detected") }
+    let .Some(choices) = found.default_choices(.Some(next.clone())) else { fail problem("The configured Windows install was not detected") }
+    let plan = make_plan(found, choices, .Some(next.clone()))?
+    if !c.vm.virtio {
+        save_private("${state_dir()}/$OLD_CONFIG", kept_text(config_path())?)?
+        save_private("${state_dir()}/$OLD_DOMAIN", kept_text(domain_file())?)?
+    }
+    let _ = install_script(domain, "display-startup.ps1", DISPLAY_STARTUP_PS1)?
+    let _ = install_looking_glass(c) catch {
+        e => {
+            // Without the card the console still shows Windows, so this must not block setup.
+            if c.gpu is .Some(_) { fail e }
+            notify(.Normal, "Windows will use the console viewer: ${e.text}")
+            ""
+        }
+    }
+    let applied = read_drivers(domain, true)?
+    if !applied.applied || !(applied.stage() is .Ready) { fail problem("Windows provisioning did not complete") }
+    stop_windows(domain)?
+    redefine(next, plan.domain_xml)?
+    start_windows(next, profile) catch { e => fail e.because("VirtIO start failed; SATA recovery files are in the window-side state directory") }
+    wait_for_agent(domain) catch { e => fail e.because("VirtIO boot is unverified; compatibility recovery files are in the window-side state directory") }
+    next.windows.provisioned = true
+    next.save()?
+    first_boot_status(next)?
+}
+
+fn kept_text(path: str) -> str needs { std.sys.Fs } fails { Problem } { std.sys.Fs.read_text(path) catch { _ => fail Problem { text: "Could not read $path" } } }
+
+/// Puts the saved SATA setup back while Windows is off.
+pub fn recover_first_boot(c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let lock = first_boot_lock()?
+    defer lock.release()
+    if is_on(c.vm.name) { fail problem("Stop Windows before restoring its SATA configuration") }
+    let state = state_dir()
+    let old = if exists("$state/$OLD_CONFIG") { Config.parse(kept_text("$state/$OLD_CONFIG")?)? }
+        else {
+            let text = std.sys.Fs.read_text("$state/first-boot-config-before.toml") catch { _ => fail problem("No first-boot recovery configuration was saved") }
+            Config.parse(json_from_toml(text)?)?
+        }
+    if old.vm.virtio || old.vm.name != c.vm.name || old.disk.id != c.disk.id || old.disk.windows_partition_uuid != c.disk.windows_partition_uuid { fail problem("The recovery files belong to a different Windows setup") }
+    redefine(old, kept_text("$state/$OLD_DOMAIN")?)?
+}
+
+test "missing drivers or a missing sign-in never allow finishing" {
+    let g = GuestReport { user: "PC\\tester", storage_ready: true, network_ready: true, applied: false }
+    assert g.stage() is .Ready
+    assert GuestReport { storage_ready: false, ..g.clone() }.stage() is .Drivers && GuestReport { network_ready: false, ..g.clone() }.stage() is .Drivers
+    assert GuestReport { user: " ", ..g }.stage() is .SignIn
+    // A report with parts missing is no report.
+    assert (try { let _ = std.json.decode<GuestReport>("{\"user\":\"tester\",\"storageReady\":true}")?; true } catch { _ => false }) == false
+}

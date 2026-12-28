@@ -1,0 +1,128 @@
+/// Reads the command line against `assets/cli/help.txt`: a command, option or value works only if its help says so.
+namespace ws
+
+@derive(Eq, Show)
+pub struct Asked { command: str, words: Vec<str> = [], options: Vec<(str, str)> = [] }
+
+pub enum Reading { Run(Asked), Help(str), Wrong(str) }
+
+pub fn Asked.option(a: Asked, name: str) -> Option<str> {
+    for (known, value) in a.options { if known == name { return .Some(value.clone()) } }
+    .None
+}
+pub fn Asked.on(a: Asked, name: str) -> bool { a.option(name) is .Some(_) }
+
+/// Whole numbers are checked here, so commands can rely on them.
+pub fn Asked.whole(a: Asked, name: str, fallback: u64) -> u64 fails { Problem } {
+    let .Some(value) = a.option(name) else { return fallback }
+    std.num.parse_u64(value) catch { _ => fail Problem { text: "$name needs a whole number, not $value" } }
+}
+
+/// The help page of a command such as `setup plan`, without its marker line.
+pub fn help_page(command: str) -> Option<str> {
+    let marker = if command == "" { "===" } else { "=== $command" }
+    let out: Vec<str> = []
+    let inside = false
+    for line in std.text.lines(CLI_HELP) {
+        if line.starts_with("===") { if inside { break }; inside = line == marker; continue }
+        if inside { out.push(line.clone()) }
+    }
+    if out.len() == 0 { .None } else { .Some(std.text.join(out, "\n")) }
+}
+
+fn usage(page: str) -> str { "Usage:${line_after(page, "Usage:") ?? ""}" }
+fn wrong(what: str, page: str) -> Reading { .Wrong("error: $what\n\n${usage(page)}\n\nFor more information, try '--help'.") }
+
+/// The help line that describes an option or a value.
+fn described(page: str, name: str) -> Option<str> {
+    for line in std.text.lines(page) {
+        let parts = words(line)
+        if line.starts_with(" ") && parts.len() > 0 && (parts[0] == name || parts.len() > 1 && parts[1] == name) { return .Some(line.clone()) }
+    }
+    .None
+}
+
+fn allowed_value(line: str, value: str) -> bool { match between(line, "[possible values: ", "]") { .Some(list) => holds(list.split(", "), value), .None => true } }
+
+pub fn read_arguments(args: Vec<str>) -> Reading {
+    let at: u64 = 0
+    let command = ""
+    if args.len() > 0 && args[0] == "help" { 
+        let rest: Vec<str> = []
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        return .Help(help_page(std.text.join(rest, " ")) ?? help_page("") ?? "")
+    }
+    while at < args.len() {
+        let longer = if command == "" { args[at].clone() } else { "$command ${args[at]}" }
+        if help_page(longer) is .None { break }
+        command = longer
+        at += 1
+    }
+    let page = help_page(command) ?? ""
+    // ssh passes everything on, so only its own help is ours.
+    if command == "ssh" && !(at < args.len() && args[at] == "--help") {
+        let rest: Vec<str> = []
+        for i in at..args.len() { rest.push(args[i].clone()) }
+        return .Run(Asked { command, words: rest })
+    }
+    let asked = Asked { command: command.clone() }
+    let only_words = false
+    while at < args.len() {
+        let word = args[at].clone()
+        at += 1
+        if only_words || !word.starts_with("-") || word == "-" { asked.words.push(word); continue }
+        if word == "--" { only_words = true; continue }
+        if word == "--help" || word == "-h" { return .Help(page) }
+        if command == "" && (word == "--version" || word == "-V") { return .Help("ws $VERSION") }
+        let name = word.split("=")[0].clone()
+        let .Some(line) = described(page, name) else { return wrong("unexpected argument '$name' found", page) }
+        let takes_value = words(line).len() > 1 && words(line)[1].starts_with("<")
+        let value = "true"
+        if takes_value {
+            if name.len() < word.len() { value = word[name.len() + 1..word.len()].clone() }
+            else if at < args.len() { value = args[at].clone(); at += 1 }
+            else { return wrong("a value is required for '$name' but none was supplied", page) }
+            if !allowed_value(line, value) { return wrong("invalid value '$value' for '$name'", page) }
+        } else if name.len() < word.len() { return wrong("unexpected value for '$name'", page) }
+        asked.options.push((name, value))
+    }
+    if page.contains("\nCommands:\n") {
+        if asked.words.len() > 0 { return wrong("unrecognized subcommand '${asked.words[0]}'", page) }
+        return if command == "" { .Run(asked) } else { .Wrong(page) }
+    }
+    check_words(asked, page)
+}
+
+/// Compares the plain words with the `<NEEDED>` and `[OPTIONAL]` ones in the usage line.
+fn check_words(asked: Asked, page: str) -> Reading {
+    let names: Vec<str> = []
+    for part in words(usage(page)) { if part != "[OPTIONS]" && (part.starts_with("<") || part.starts_with("[")) { names.push(part.clone()) } }
+    if asked.words.len() > names.len() { return wrong("unexpected argument '${asked.words[names.len()]}' found", page) }
+    for i in 0..names.len() {
+        if i >= asked.words.len() {
+            if names[i].starts_with("<") { return wrong("the following required arguments were not provided: ${names[i]}", page) }
+            break
+        }
+        if !allowed_value(described(page, names[i]) ?? "", asked.words[i]) { return wrong("invalid value '${asked.words[i]}' for '${names[i]}'", page) }
+    }
+    .Run(asked.clone())
+}
+
+fn ran(args: [str]) -> Option<Asked> {
+    let list: Vec<str> = []
+    for a in args { list.push(a.clone()) }
+    match read_arguments(list) { .Run(asked) => .Some(asked.clone()), _ => .None }
+}
+
+test "commands, options and values follow the help text" {
+    let plan = ran(["setup", "plan", "--gpu", "none", "--vcpus=4"]) ?? Asked { command: "" }
+    assert plan.command == "setup plan" && plan.option("--gpu") == .Some("none") && plan.option("--vcpus") == .Some("4") && plan.option("--windows") is .None
+    let exec = ran(["exec", "Get-Date", "--json", "--timeout", "5"]) ?? Asked { command: "" }
+    assert exec.words == ["Get-Date"] && exec.on("--json") && exec.option("--timeout") == .Some("5")
+    assert (ran(["ssh", "--put", "a", "b"]) ?? Asked { command: "" }).words == ["--put", "a", "b"]
+    assert ran(["exec", "--", "-x"]) is .Some(_) && ran([]) is .Some(_)
+}
+
+test "anything the help does not mention is refused" {
+    for bad in ["nope", "setup", "status now", "reboot", "reboot sideways", "exec --loud", "exec --timeout", "config set vm.vcpus", "updates all", "setup plan --plugin maybe", "status --json"] { assert ran(words(bad)) is .None }
+}

@@ -1,0 +1,82 @@
+/// `ws config`: reads, checks and changes config.json for people and agents.
+namespace ws
+
+/// Whether a key may change here, and whether the VM must be defined again after it.
+fn changes_domain(key: str) -> bool fails { Problem } {
+    if key == "vm.memory_mib" || key == "vm.vcpus" { return true }
+    if holds(["windows.user", "windows.refresh_hz", "boot.normal_entry", "boot.gpu_entry", "hooks.before_start", "hooks.storage_status"], key) { return false }
+    if key == "vm.virtio" || key == "windows.provisioned" { fail Problem { text: "$key is managed by `ws setup first-boot`" } }
+    if key.starts_with("vm.") || key.starts_with("disk.") || key.starts_with("gpu") { fail Problem { text: "$key changes system files; use `ws setup plan` and `ws setup apply`" } }
+    fail unknown_key(key)
+}
+
+fn unknown_key(key: str) -> Problem { Problem { text: "Unknown key $key; see `ws config schema`" } }
+
+/// One value of the config as JSON, by its dotted name.
+fn value_at(c: Config, key: str) -> str fails { Problem } {
+    let at = std.json.Value.parse(std.json.encode(c)) catch { std.json.Bad { .. } => fail unknown_key(key) }
+    for part in key.split(".") {
+        let next = if at.is_array() { at.at(std.num.parse_u64(part) ?? at.len()) catch { NotFound {} => fail unknown_key(key) } } else { at.get(part) catch { NotFound {} => fail unknown_key(key) } }
+        at = next
+    }
+    at.encode()
+}
+
+/// `c` with one value replaced. Text needs no JSON quotes but may have them.
+fn with_value(c: Config, key: str, raw: str) -> Config fails { Problem } {
+    let next = c.clone()
+    let word = std.json.decode<str>(raw) catch { std.json.Bad { .. } => raw.clone() }
+    if key == "vm.memory_mib" { next.vm.memory_mib = decoded_value<u64>(key, raw)? }
+    else if key == "vm.vcpus" { next.vm.vcpus = decoded_value<u64>(key, raw)? }
+    else if key == "windows.user" { next.windows.user = word }
+    else if key == "windows.refresh_hz" { next.windows.refresh_hz = word }
+    else if key == "boot.normal_entry" { next.boot.normal_entry = word }
+    else if key == "boot.gpu_entry" { next.boot.gpu_entry = word }
+    else if key == "hooks.before_start" { next.hooks.before_start = decoded_value<Vec<str>>(key, raw)? }
+    else { next.hooks.storage_status = decoded_value<Vec<str>>(key, raw)? }
+    next
+}
+
+fn decoded_value<T: std.Json>(key: str, raw: str) -> T fails { Problem } { std.json.decode<T>(raw) catch { std.json.Bad { .. } => fail Problem { text: "$key cannot be $raw" } } }
+
+fn run_config(a: Asked) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let name = after(a.command, "config ") ?? ""
+    let file = std.json.encode(config_path())
+    if name == "path" { print(sorted_json("{\"config\":$file,\"schema\":${std.json.encode("${config_dir()}/config.schema.json")},\"domain\":${std.json.encode(domain_file())}}"))? }
+    else if name == "schema" { write(CONFIG_SCHEMA)? }
+    else if name == "show" { print(sorted_json(std.json.encode(Config.load()?)))? }
+    else if name == "get" { print(sorted_json(value_at(Config.load()?, a.words[0])?))? }
+    else if name == "validate" { Config.load()?.validate()?; print(sorted_json("{\"valid\":true,\"config\":$file}"))? }
+    else {
+        let key = a.words[0]
+        let domain = changes_domain(key)?
+        let c = Config.load()?
+        let next = with_value(c, key, a.words[1])?
+        next.validate()?
+        let before = value_at(c, key)?
+        let after = value_at(next, key)?
+        let redefined = domain && before != after
+        if redefined { resize(c, next, key)? } else { next.save()? }
+        print(sorted_json("{\"key\":${std.json.encode(key)},\"before\":$before,\"after\":$after,\"redefined\":$redefined,\"config\":$file}"))?
+    }
+}
+
+/// The plan checks this computer's limits and renders the VM exactly as setup would.
+fn resize(c: Config, next: Config, key: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    if is_on(c.vm.name) { fail Problem { text: "Shut down Windows before changing $key." } }
+    let found = detect()?
+    let .Some(choices) = found.default_choices(.Some(next.clone())) else { fail problem("The configured Windows install was not detected") }
+    redefine(next, make_plan(found, choices, .Some(next.clone()))?.domain_xml)?
+}
+
+test "only safe keys can be set by hand" {
+    assert changes_domain("vm.memory_mib")? && !changes_domain("boot.gpu_entry")?
+    for bad in ["disk.id", "gpu.ids", "vm.virtio", "nope"] { assert (try { let _ = changes_domain(bad)?; true } catch { Problem { .. } => false }) == false }
+}
+
+test "values are typed and text may leave out its quotes" {
+    let c = Config.parse(MINIMAL)?
+    assert with_value(c, "windows.refresh_hz", "75")?.windows.refresh_hz == "75" && with_value(c, "windows.user", "\"Ann\"")?.windows.user == "Ann"
+    assert value_at(with_value(c, "hooks.before_start", "[\"true\"]")?, "hooks.before_start")? == "[\"true\"]"
+    assert (try { let _ = with_value(c, "vm.memory_mib", "lots")?; true } catch { Problem { .. } => false }) == false
+}

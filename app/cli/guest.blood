@@ -1,0 +1,85 @@
+/// Commands that act inside Windows.
+namespace ws
+
+const OUTPUT_LIMIT: u64 = 65536
+
+fn guest_command(name: str) -> bool { holds(["exec", "copy", "ssh", "updates", "resolution", "sign-in"], name) }
+
+fn run_guest(a: Asked, c: Config) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
+    let domain = c.vm.name
+    if a.command == "ssh" { return ssh(c, a.words)? }
+    if a.command == "sign-in" { return run_sign_in(a, c)? }
+    if a.command == "updates" && a.words[0] == "status" { print(read_saved_updates())?; return 0 }
+    if !is_on(domain) { fail problem("Start Windows first.") }
+    if a.command == "updates" { return run_updates(domain, a.words[0] == "install")? }
+    if a.command == "copy" {
+        let data = std.sys.Fs.read(a.words[0]) catch { e => fail io_problem("Could not read ${a.words[0]}", e) }
+        write_file(domain, a.words[1], data)?
+        print("{\"bytes\":${data.len()},\"target\":${std.json.encode(a.words[1])}}")?
+        return 0
+    }
+    if a.command == "resolution" {
+        let (width, height) = set_resolution(domain, a.whole("--width", 2560)?, a.whole("--height", 1440)?)?
+        print(if a.on("--json") { "{\"height\":$height,\"width\":$width}" } else { "Windows display is $width×$height; current and saved settings verified" })?
+        return 0
+    }
+    exec(a, domain)?
+}
+
+/// Keeps the last 64 KiB, so a huge output cannot flood whoever asked.
+fn tail(s: str) -> (str, bool) {
+    if s.len() <= OUTPUT_LIMIT { return (s.clone(), false) }
+    let bytes = std.bytes.of_str(s)
+    let start = s.len() - OUTPUT_LIMIT
+    // Never start in the middle of a character.
+    while start < s.len() && (bytes[start] & 0xC0u8) == 0x80u8 { start += 1 }
+    (s[start..s.len()].clone(), true)
+}
+
+fn exec(a: Asked, domain: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let script = match a.option("--file") {
+        .Some(path) => std.sys.Fs.read_text(path) catch { _ => fail Problem { text: "Could not read $path" } }
+        .None => if a.words.len() > 0 { a.words[0].clone() } else { "" }
+    }
+    if script == "" { fail problem("Give a PowerShell command or --file") }
+    let run = powershell(domain, script, "", a.whole("--timeout", 600)?)?
+    let (stdout, cut) = tail(run.stdout)
+    let (stderr, cut_error) = tail(run.stderr)
+    if a.on("--json") { print("{\"exitCode\":${run.code},\"stderr\":${std.json.encode(stderr)},\"stdout\":${std.json.encode(stdout)},\"truncated\":${cut || cut_error}}")? }
+    else {
+        write(stdout)?
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str(stderr)) catch { e => fail io_problem("Could not print", e) }
+    }
+    exit_code(run.code)
+}
+
+/// The shell only sees eight bits; a code they cannot hold must not read as success.
+fn exit_code(code: i64) -> u8 { if code >= 0 && code < 256 { code.to_u8() } else { let low = (code & 255).to_u8(); if low == 0u8 { 1u8 } else { low } } }
+
+fn run_sign_in(a: Asked, c: Config) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Tty, std.tasks.Tasks } fails { Problem } {
+    let action = if a.words.len() > 0 { a.words[0].clone() } else { "run" }
+    if action == "forget" { forget_password(c.windows.user)?; print("{\"status\":\"forgotten\"}")?; return 0 }
+    if action == "setup" {
+        if !std.sys.Stdio.is_tty(0) { fail problem("Run this in a terminal; it prompts for the Windows password.") }
+        let typed = std.sys.Tty.prompt_no_echo("Windows password or PIN (kept in your Linux keyring): ", 512) catch { e => fail io_problem("Could not read the password", e) }
+        save_password(c.windows.user, std.text.from_utf8_lossy(typed.view_of()))?
+        print("{\"status\":\"stored\"}")?
+        return 0
+    }
+    if !is_on(c.vm.name) { fail problem("Start Windows first.") }
+    match sign_in(c.vm.name, c.windows.user, a.whole("--wait", 40)?)? {
+        .Already(user) => { print("{\"status\":\"signed-in\",\"typed\":false,\"user\":${std.json.encode(user)}}")?; 0 }
+        .Typed(user) => { print("{\"status\":\"signed-in\",\"typed\":true,\"user\":${std.json.encode(user)}}")?; 0 }
+        .NoPassword => { print("{\"status\":\"no-credential\",\"typed\":false}")?; 0 }
+        .Refused => { print("{\"status\":\"not-signed-in\",\"typed\":true}")?; 1 }
+    }
+}
+
+test "a cut output keeps its end and whole characters" {
+    let long = "é"
+    for _ in 0..OUTPUT_LIMIT - 1 { long.push("a") }
+    let (kept, cut) = tail(long)
+    assert cut && kept.len() == OUTPUT_LIMIT - 1 && tail("short") == ("short", false)
+}
+
+test "a failed Windows command never looks like a success" { assert exit_code(0) == 0u8 && exit_code(3) == 3u8 && exit_code(256) == 1u8 && exit_code(-1) == 255u8 }

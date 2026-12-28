@@ -1,0 +1,32 @@
+/// `ws setup`: detection, the plan, applying it, packages, the panel and first boot.
+namespace ws
+
+/// Unset values use the detected defaults.
+fn chosen(a: Asked, i: Inventory, existing: Option<Config>) -> Choices fails { Problem } {
+    let .Some(c) = i.default_choices(existing) else { fail problem("No Windows install was found") }
+    if a.option("--windows") is .Some(v) { c.windows = v.clone() }
+    if a.option("--gpu") is .Some(v) { c.gpu = if v == "none" { .None } else { .Some(v.clone()) } }
+    if a.on("--memory-gib") { c.memory_mib = std.num.min<u64>(a.whole("--memory-gib", 0)?, 1048576) * 1024 }
+    c.vcpus = a.whole("--vcpus", c.vcpus)?
+    if a.option("--plugin") is .Some(v) { c.plugin = v == "true" }
+    c
+}
+
+fn run_setup(a: Asked) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let step = after(a.command, "setup ") ?? ""
+    if step == "packages" { print(std.json.encode(package_report(a.on("--install"))?))?; return }
+    if step == "plugin" { print("{\"environment\":\"local\",\"plugin\":\"$PANEL_ID\",\"status\":\"${if add_panel()? { "installed" } else { "managed-externally" }}\"}")?; return }
+    if after(step, "first-boot ") is .Some(part) {
+        let c = Config.load()?
+        if part == "start" { start_first_boot(c)? } else if part == "finish" { let _ = finish_first_boot(c)? } else if part == "recover" { recover_first_boot(c)? }
+        print(std.json.encode(first_boot_status(Config.load()?)?))?
+        return
+    }
+    let found = detect()?
+    if step == "detect" { print_json(std.json.encode(found))?; return }
+    let existing = Config.find() catch { Problem { .. } => .None }
+    let plan = make_plan(found, chosen(a, found, existing)?, existing)?
+    if step == "plan" { print_json(std.json.encode(plan))?; return }
+    apply_plan(plan)?
+    print("{\"notes\":${std.json.encode(plan.notes)},\"status\":\"applied\"}")?
+}

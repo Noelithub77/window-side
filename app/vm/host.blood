@@ -6,6 +6,8 @@ pub fn boot_profile(gpu: Option<GpuConfig>) -> Option<BootProfile> needs { std.s
     profile_from(line, gpu)
 }
 
+pub fn profile_name(p: Option<BootProfile>) -> str { match p { .Some(.Gpu) => "gpu", .Some(.Normal) => "normal", .None => "unknown" } }
+
 fn profile_from(cmdline: str, gpu: Option<GpuConfig>) -> Option<BootProfile> {
     if cmdline.trim() == "" { return .None }
     let .Some(card) = gpu else { return .Some(.Normal) }

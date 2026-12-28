@@ -36,14 +36,28 @@ pub fn text(program: str, args: [str]) -> str needs { std.sys.Process } fails { 
     }
 }
 
+/// Runs a program on this terminal, keyboard included, and returns its exit code.
+pub fn attached(program: str, args: [str]) -> u8 needs { std.sys.Process } fails { Problem } {
+    let ended = try {
+        let child = std.sys.spawn_io(command(program, args), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        std.sys.IoChild.wait(move child)?
+    } catch { e => fail io_problem("Could not run $program", e) }
+    match ended { .Code { code } => code, _ => 1u8 }
+}
+
 /// Finds `program` on `PATH`, as a file that may be run.
 pub fn has_command(program: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
-        let real = std.sys.Fs.resolve("$dir/$program") catch { std.sys.IoError { .. } => continue }
-        let found = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => continue }
-        if found.kind is .File && (found.mode & 0o111u16) != 0u16 { return true }
+        if runs("$dir/$program") { return true }
     }
     false
+}
+
+/// Whether `path` leads to a file that may be run.
+pub fn runs(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let found = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => return false }
+    found.kind is .File && (found.mode & 0o111u16) != 0u16
 }
 
 pub fn require(program: str) needs { std.sys.Env, std.sys.Fs } fails { Problem } {

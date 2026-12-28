@@ -59,12 +59,13 @@ fn signed_in_user(domain: str) -> str needs { std.sys.Process, std.tasks.Tasks }
     user.trim().clone()
 }
 
-@derive(Copy, Eq, Show)
-pub enum SignIn { Already, NoPassword, Typed, Refused }
+@derive(Eq, Show)
+pub enum SignIn { Already(str), NoPassword, Typed(str), Refused }
 
 /// Types the password only when nobody is signed in and one is saved.
 pub fn sign_in(domain: str, user: str, seconds: u64) -> SignIn needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
-    if signed_in_user(domain)? != "" { return .Already }
+    let present = signed_in_user(domain)?
+    if present != "" { return .Already(present) }
     let secret = keyring("lookup", user, "")?.stdout
     if secret == "" { return .NoPassword }
     let script = typing_script(domain, secret)?
@@ -74,7 +75,8 @@ pub fn sign_in(domain: str, user: str, seconds: u64) -> SignIn needs { std.sys.P
     virsh_script(script) catch { e => fail e.because("The VM did not accept the virtual keystrokes") }
     for _ in 0..seconds / 2 {
         std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return .Refused }
-        if signed_in_user(domain)? != "" { return .Typed }
+        let user = signed_in_user(domain)?
+        if user != "" { return .Typed(user) }
     }
     .Refused
 }

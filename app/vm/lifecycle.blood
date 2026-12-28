@@ -69,6 +69,25 @@ pub fn setup_domain(c: Config, profile: Option<BootProfile>) needs { std.sys.Env
     let _ = virsh(["autostart", c.vm.name.clone(), "--disable"]) catch { e => fail e.because("Could not disable automatic Windows startup.") }
 }
 
+/// Saves a new VM definition with its config. When libvirt refuses it, both files and the old definition come back.
+pub fn redefine(c: Config, xml: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let file = domain_file()
+    let old_xml = kept_text(file)?
+    let old_config = kept_text(config_path())?
+    try {
+        save_text(file, xml)?
+        let _ = virsh(["define", "--validate", file.clone()])?
+        c.save()?
+    } catch {
+        e => {
+            save_text(file, old_xml) catch { e => fail e.because("Redefining failed and the old domain could not be restored") }
+            save_text(config_path(), old_config) catch { e => fail e.because("Redefining failed and the old configuration could not be restored") }
+            let _ = virsh(["define", "--validate", file]) catch { e => fail e.because("Redefining failed and libvirt could not restore the old definition") }
+            fail e
+        }
+    }
+}
+
 /// Linux must not hold any Windows partition open while the VM writes to it.
 fn unmount_windows_disk(c: Config) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
     let disk = std.sys.Fs.resolve(c.host_device()) catch { e => fail io_problem("The Windows partition was not found", e) }

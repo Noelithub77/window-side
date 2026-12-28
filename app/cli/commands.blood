@@ -1,0 +1,87 @@
+/// Runs one command. Output stays JSON where people and agents parse it.
+namespace ws
+
+/// Commands whose failure also raises a notification, because nobody may be looking at the terminal.
+const LOUD: [str; 11] = ["define", "start", "launch", "console", "stop", "force-stop", "reboot", "looking-glass", "looking-glass-setup", "drivers", "setup"]
+
+pub fn command_line(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.tasks.Tasks } {
+    let ended: std.Result<u8, Problem> = try { run_line(args)? }
+    match ended {
+        .Ok(code) => code
+        .Err(p) => {
+            std.sys.Stdio.eprintln("window-side: ${p.text}")
+            if holds(LOUD, args[0]) { notify(.Critical, p.text) }
+            1
+        }
+    }
+}
+
+fn run_line(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
+    // pkexec runs these two as root, where the config is out of reach. They are not in the help.
+    if args.len() == 2 && args[0] == "reboot-root" { reboot_into(args[1])?; return 0 }
+    if args.len() == 3 && args[0] == "setup" && args[1] == "root" { print(std.json.encode(apply_root(args[2])?))?; return 0 }
+    match read_arguments(args) {
+        .Help(page) => { print(page)?; 0 }
+        .Wrong(why) => { std.sys.Stdio.eprintln(why); 2 }
+        .Run(asked) => run(asked)?
+    }
+}
+
+fn print(line: str) needs { std.sys.Stdio } fails { Problem } { write("$line\n")? }
+fn write(s: str) needs { std.sys.Stdio } fails { Problem } { std.sys.Stdio.write_out(s) catch { e => fail io_problem("Could not print", e) } }
+
+/// JSON with the same key order as its struct, two spaces deep.
+fn print_json(raw: str) needs { std.sys.Stdio } fails { Problem } {
+    print(std.json.format_pretty(raw) catch { e => fail Problem { text: "Could not print JSON: ${e.format()}" } })?
+}
+
+fn run(a: Asked) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
+    let name = a.command.clone()
+    if name.starts_with("setup ") { run_setup(a)?; return 0 }
+    if name.starts_with("config ") { run_config(a)?; return 0 }
+    if name == "skills" {
+        let found = list_skills(std.sys.Env.var("HOME") ?? "/", holds_agent(find_agents(), .Claude), a.words.len() > 0 && a.words[0] == "install")?
+        print("{\"environment\":\"local\",\"skills\":${std.json.encode(found)}}")?
+        return 0
+    }
+    let c = Config.load()?
+    if guest_command(name) { return run_guest(a, c)? }
+    let profile = boot_profile(c.gpu)
+    let domain = c.vm.name
+    if name == "status" { print(status_line(domain, profile))? }
+    else if name == "metrics" { return print_metrics(c, profile)? }
+    else if name == "define" { setup_domain(c, profile)? }
+    else if name == "start" {
+        start_windows(c, profile)?
+        wait_for_agent(domain)?
+        sign_in_after_start(c)
+    }
+    else if name == "launch" { perform(.Launch)? }
+    else if name == "console" { perform(.Open)? }
+    else if name == "stop" || name == "force-stop" {
+        if !is_on(domain) {
+            std.sys.Stdio.eprintln("window-side is already stopped.")
+            notify(.Low, "Windows is already stopped.")
+        }
+        else if name == "stop" { stop_windows(domain)? } else { force_stop_windows(domain)? }
+    }
+    else if name == "reboot" { restart_into(c, if a.words[0] == "gpu" { .Gpu } else { .Normal })? }
+    else if name == "drivers" { attach_drivers(domain)? }
+    else if name == "looking-glass-setup" { print(install_looking_glass(c)?)? }
+    else if name == "looking-glass" {
+        if profile != .Some(.Gpu) && !prepare_display(domain) { fail problem("Looking Glass is not ready. Run ws looking-glass-setup while Windows is running.") }
+        open_looking_glass(c, profile)?
+    }
+    else { fail Problem { text: "No code runs `ws $name`" } }
+    0
+}
+
+fn holds_agent(list: Vec<Agent>, one: Agent) -> bool {
+    for a in list { if a == one { return true } }
+    false
+}
+
+fn status_line(domain: str, profile: Option<BootProfile>) -> str needs { std.sys.Process } {
+    let state = raw_state(domain)
+    "window-side: ${if state == "" { "not configured" } else { state }} (boot profile: ${profile_name(profile)})"
+}

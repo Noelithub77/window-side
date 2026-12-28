@@ -93,12 +93,29 @@ pub fn Config.parse(text: str) -> Config fails { Problem } {
 /// The saved config, or `.None` before setup has run.
 pub fn Config.find() -> Option<Config> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     let path = config_path()
-    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    if !exists(path) { return move_old_config()? }
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.Malformed { .. } => fail Problem { text: "$path is not text" }
         e => fail io_problem("Could not read $path", e)
     }
     .Some(Config.parse(text) catch { e => fail e.because("$path is invalid") })
+}
+
+/// Turns a config from before JSON into today's file, once, and keeps the old one beside it.
+fn move_old_config() -> Option<Config> needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let old = "${config_dir()}/config.toml"
+    if !exists(old) { return .None }
+    let text = std.sys.Fs.read_text(old) catch { _ => fail Problem { text: "Could not read $old" } }
+    let c = try { Config.parse(json_from_toml(text)?)? } catch { e => fail e.because("$old is invalid") }
+    c.save()?
+    std.sys.Fs.rename(old, "$old.migrated") catch { e => fail io_problem("Could not keep $old", e) }
+    .Some(c)
+}
+
+/// The saved config, which must exist.
+pub fn Config.load() -> Config needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    let .Some(c) = Config.find()? else { fail Problem { text: "Run `ws setup` first; ${config_path()} is missing" } }
+    c
 }
 
 pub fn Config.needs_first_boot(c: Config) -> bool { !c.vm.virtio || !c.windows.provisioned }

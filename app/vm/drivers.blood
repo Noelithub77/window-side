@@ -1,0 +1,63 @@
+/// The VirtIO drivers Windows needs before its disk and network can switch to VirtIO.
+namespace ws
+
+const DRIVERS_URL: str = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win-guest-tools.exe"
+const SCRATCH_SIZE: u64 = 33554432
+
+/// A file QEMU can read, named for this user so two people never share one.
+fn shared_file(name: str, ending: str) -> str needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/window-side-$name-${text("id", ["-u"])?.trim()}.$ending"
+}
+
+/// Shows Windows an empty read-only VirtIO disk, so it loads that driver before its own disk moves.
+pub fn prime_storage(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let path = shared_file("virtio", "img")?
+    for line in std.text.lines(virsh(["domblklist", domain.clone(), "--details"])?) {
+        let parts = words(line)
+        if parts.len() < 3 || parts[2] != "vdz" { continue }
+        if parts[parts.len() - 1] != path { fail problem("The temporary VirtIO target vdz is already in use") }
+        return
+    }
+    make_scratch(path)?
+    let _ = virsh(["attach-disk", domain.clone(), path, "vdz", "--targetbus", "virtio", "--driver", "qemu", "--subdriver", "raw", "--mode", "readonly", "--sourcetype", "file", "--live"]) catch {
+        e => fail e.because("Could not present the temporary VirtIO driver disk")
+    }
+}
+
+/// /tmp is shared, so an existing file is used only when it is plainly ours.
+fn make_scratch(path: str) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let fd = std.sys.Fs.open(path, .CreateNew) catch {
+        _ => {
+            let facts = text("stat", ["-c", "%F|%u|%h|%s", path.clone()]) ?? ""
+            if !facts.trim().ends_with("|${text("id", ["-u"])?.trim()}|1|$SCRATCH_SIZE") || !facts.starts_with("regular") { fail problem("The temporary VirtIO disk is not an owned regular scratch file") }
+            return
+        }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, SCRATCH_SIZE) catch { e => fail io_problem("Could not size $path", e) }
+}
+
+/// Puts a CD with the stable VirtIO guest tools into running Windows.
+pub fn attach_drivers(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem } {
+    for program in ["curl", "virsh", "xorriso"] { require(program)? }
+    if !is_on(domain) { fail problem("Start Windows before attaching the driver CD.") }
+    let shared = shared_file("drivers", "iso")?
+    if virsh(["domblklist", domain.clone(), "--details"])?.contains(shared) { std.sys.Stdio.eprintln("The window-side driver CD is already attached."); return }
+    let cache = cache_dir()
+    std.sys.Fs.make_dir_all(cache) catch { e => fail io_problem("Could not create $cache", e) }
+    let installer = "$cache/virtio-win-guest-tools.exe"
+    if !exists(installer) {
+        notify(.Normal, "Downloading the stable Windows guest drivers.")
+        let _ = text("curl", ["--fail", "--location", "--show-error", "--output", "$installer.download", DRIVERS_URL]) catch { e => fail e.because("Could not download the Windows guest drivers.") }
+        std.sys.Fs.rename("$installer.download", installer) catch { e => fail io_problem("Could not keep the guest drivers", e) }
+    }
+    let iso = "$cache/window-side-drivers.iso"
+    std.sys.Fs.remove_tree("$iso.new") catch { e => fail io_problem("Could not clear $iso.new", e) }
+    let _ = text("xorriso", ["-as", "mkisofs", "-quiet", "-J", "-r", "-V", "WSDRIVERS", "-graft-points", "virtio-win-guest-tools.exe=$installer", "-o", "$iso.new"]) catch { e => fail e.because("Could not build the driver CD.") }
+    std.sys.Fs.rename("$iso.new", iso) catch { e => fail io_problem("Could not keep the driver CD", e) }
+    let _ = std.sys.Fs.copy_file(iso, shared) catch { e => fail io_problem("Could not copy the driver CD", e) }
+    // Frees a USB slot on older definitions; newer ones have nothing to detach.
+    let _ = virsh(["detach-device-alias", domain.clone(), "redir1", "--live"]) catch { Problem { .. } => "" }
+    let _ = virsh(["attach-disk", domain.clone(), shared, "sdb", "--targetbus", "sata", "--type", "cdrom", "--mode", "readonly", "--sourcetype", "file", "--live"]) catch { e => fail e.because("Could not attach the Windows driver CD.") }
+    notify(.Normal, "Driver CD attached. Run virtio-win-guest-tools.exe inside Windows.")
+}

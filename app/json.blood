@@ -25,6 +25,12 @@ pub fn sorted_json(raw: str) -> str {
     std.json.format_pretty(sorted(doc)) catch { std.json.Bad { .. } => raw.clone() }
 }
 
+/// The same as `sorted_json`, on one line.
+pub fn compact_sorted(raw: str) -> str {
+    let doc = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return raw.clone() }
+    sorted(doc)
+}
+
 fn sorted(v: std.json.Value) -> str {
     match v {
         .Object { keys, values } => {

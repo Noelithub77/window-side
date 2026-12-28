@@ -1,0 +1,209 @@
+/// Root side of setup, run once through pkexec. It trusts nothing in the plan that `validate` has not allowed.
+namespace ws
+
+const STATE: str = "/var/lib/window-side"
+const ESP_GUID: str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+const DATA_GUID: str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+
+/// The two boot entries setup made, for the config.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Entries { gpu_entry: Option<str> = .None, normal_entry: Option<str> = .None }
+
+/// pkexec records who asked; the plan may only act for that user.
+fn verify_caller(user: str) needs { std.sys.Env, std.sys.Process } fails { Problem } {
+    let .Some(caller) = std.sys.Env.var("PKEXEC_UID") else { fail problem("Run setup through ws setup apply") }
+    if text("id", ["-u", user.clone()])?.trim() != caller { fail problem("The setup plan belongs to another user") }
+}
+
+pub fn apply_root(path: str) -> Entries needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let raw = std.sys.Fs.read_text(path) catch { _ => fail Problem { text: "Could not read the setup plan $path" } }
+    let p = std.json.decode<RootPlan>(raw) catch { e => fail Problem { text: "Invalid setup plan: ${e.format()}" } }
+    p.validate()?
+    verify_caller(p.user)?
+    if p.boot_profile is .Some(_) && find_boot() != p.boot_profile { fail problem("Boot configuration changed or is unreadable; create a new setup plan") }
+    if p.distro is .Some(d) && p.packages.len() > 0 { install_as_root(d, p.packages)? }
+    for f in p.files { write_system_file(f)? }
+    if p.groups.len() > 0 { let _ = text("usermod", ["-aG", std.text.join(p.groups, ","), p.user.clone()])? }
+    start_libvirt(p.distro)?
+    if p.virtual_disk is .Some(disk) {
+        quietly("systemctl", ["stop", "window-side-disk.service"])
+        build_virtual_disk(disk)?
+        let _ = text("systemctl", ["enable", "--now", "window-side-disk.service"]) catch { e => fail e.because("Could not assemble the virtual disk") }
+    }
+    quietly("udevadm", ["control", "--reload"])
+    quietly("udevadm", ["trigger", "--subsystem-match=block"])
+    quietly("systemd-tmpfiles", ["--create", TMPFILES_CONF])
+    let made: Option<(str, str)> = match p.gpu_kernel {
+        .Some(kernel) => .Some(add_limine_entry(kernel)?)
+        .None => match p.boot_profile { .Some(boot) => .Some(add_boot_entry(boot)?), .None => .None }
+    }
+    match made { .Some((normal, gpu)) => Entries { normal_entry: .Some(normal), gpu_entry: .Some(gpu) }, .None => Entries {} }
+}
+
+fn quietly(program: str, args: [str]) needs { std.sys.Process } { let _ = output(program, args) catch { Problem { .. } => return } }
+
+fn start_libvirt(d: Option<Distro>) needs { std.sys.Process } fails { Problem } {
+    let args: Vec<str> = ["enable", "--now"]
+    for unit in libvirt_units(d) { args.push(unit.clone()) }
+    let _ = text("systemctl", args) catch { e => fail e.because("Could not start libvirt") }
+    let _ = text("systemctl", ["daemon-reload"])?
+    // A running libvirt only picks up a new hook script after a restart; the VM is off during setup.
+    quietly("systemctl", ["try-restart", libvirt_daemon(d)])
+    if d is .Some(_) {
+        // Started now so that its stop step runs at the next shutdown.
+        let _ = text("systemctl", ["enable", "--now", "libvirt-guests.service"]) catch { e => fail e.because("Could not enable clean Windows shutdown") }
+    }
+}
+
+fn install_as_root(d: Distro, packages: Vec<str>) needs { std.sys.Process } fails { Problem } {
+    let args = d.installer()
+    let program = args.remove(0) catch { NotFound {} => return }
+    for p in packages { args.push(p.clone()) }
+    let _ = text(program, args) catch {
+        e => {
+            if d != .Debian { fail e.because("Could not install the required packages") }
+            // A fresh Ubuntu may have no package lists yet.
+            let _ = text("apt-get", ["update"]) catch { e => fail e.because("Could not refresh the package lists") }
+            text(program, args) catch { e => fail e.because("Could not install the required packages") }
+        }
+    }
+}
+
+/// Whether `path` or any folder above it is a symlink.
+fn crosses_link(path: str) -> bool needs { std.sys.Fs } {
+    let at = ""
+    for part in (after(path, "/") ?? "").split("/") {
+        at = "$at/$part"
+        let found = std.sys.Fs.lstat(at) catch { std.sys.IoError { .. } => continue }
+        if found.kind is .Symlink { return true }
+    }
+    false
+}
+
+fn folder_of(path: str) -> str {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1]
+    if path.len() <= name.len() + 1 { "/" } else { path[0..path.len() - name.len() - 1].clone() }
+}
+
+fn write_system_file(f: SystemFile) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    if crosses_link(f.path) { fail Problem { text: "Refusing to write through a symlink: ${f.path}" } }
+    std.sys.Fs.make_dir_all(folder_of(f.path)) catch { e => fail io_problem("Could not create the folder for ${f.path}", e) }
+    save_text(f.path, f.contents)?
+    let _ = text("chmod", [if f.mode == 0o755 { "0755" } else { "0644" }, f.path.clone()])?
+}
+
+/// Rebuilds the boot images with vfio and adds the GPU twin of the running kernel.
+fn add_limine_entry(kernel: str) -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let _ = text("limine-mkinitcpio", []) catch { e => fail e.because("Could not rebuild the boot images") }
+    let image = ""
+    for name in names_in("/boot/EFI/Linux") { if image == "" && name.ends_with("_$kernel.efi") { image = "/boot/EFI/Linux/$name" } }
+    if image == "" { fail problem("No unified kernel image found for the running kernel") }
+    let _ = text("limine-entry-tool", ["--add-uki", GPU_ENTRY, image, "--comment", "$kernel with GPU passthrough"])?
+    let config = std.sys.Fs.read_text("/boot/limine.conf") catch { _ => fail problem("Could not read /boot/limine.conf") }
+    let .Some(normal) = limine_path(config, kernel) else { fail problem("The kernel entry is missing from limine.conf") }
+    let .Some(gpu) = limine_path(config, GPU_ENTRY) else { fail problem("The GPU entry is missing from limine.conf") }
+    (normal, gpu)
+}
+
+/// `Parent/child` path of a second-level Limine entry, as `default_entry` expects.
+fn limine_path(config: str, name: str) -> Option<str> {
+    let parent = ""
+    for raw in std.text.lines(config) {
+        let line = raw.trim()
+        if line.starts_with("///") { continue }
+        if after(line, "//") is .Some(child) {
+            let title = (after(child, "+") ?? child.clone()).trim().clone()
+            if title == name { return if parent == "" { .None } else { .Some("$parent/$title") } }
+        } else if after(line, "/") is .Some(top) { parent = (after(top, "+") ?? top.clone()).trim().clone() }
+    }
+    .None
+}
+
+fn rebuild_initramfs(b: RunningBoot) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    if bls_file(b.source) is .None { let _ = text("update-initramfs", ["-u", "-k", b.kernel.clone()])?; return }
+    if b.initramfs is .Mkinitcpio { let _ = text("mkinitcpio", ["-P"])?; return }
+    let image = initrd_path(b)?
+    if crosses_link(image) { fail problem("Refusing to rebuild an initrd through a symlink") }
+    let _ = if b.initramfs is .Tools { text("mkinitramfs", ["-o", image, b.kernel.clone()])? } else { text("dracut", ["--force", "--kver", b.kernel.clone(), image])? }
+}
+
+/// Rebuilds the image the running entry uses, then registers the twin.
+fn add_boot_entry(b: RunningBoot) -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    rebuild_initramfs(b)?
+    match b.loader {
+        .Limine => fail problem("Limine uses its existing entry tool")
+        .SystemdBoot => ("systemd-boot:${b.entry}", "systemd-boot:$GPU_ENTRY.conf")
+        .Grub => {
+            if b.initramfs is .Tools { let _ = text("update-grub", [])?; return ("grub:${b.entry}", "grub:$GPU_ENTRY") }
+            // grubby keeps Fedora's own entry and its bookkeeping in step.
+            let written = std.sys.Fs.read_text(b.source) ?? ""
+            let .Some(options) = bls_value(written, "options") else { fail problem("Missing normal BLS options") }
+            let .Some(title) = bls_value(b.contents, "title") else { fail problem("Missing BLS title") }
+            let _ = text("grubby", ["--update-kernel=TITLE=$title", "--args=$options"])?
+            ("grub:${b.entry}", "grub:$GPU_ENTRY")
+        }
+    }
+}
+
+/// The same disk and partition identities as the real drive, so Windows' boot configuration finds its partition.
+fn partition_table(d: VirtualDisk) -> str {
+    "label: gpt\nlabel-id: ${d.disk_guid}\nunit: sectors\nsector-size: 512\nstart=$ESP_START, size=$ESP_SECTORS, type=$ESP_GUID, uuid=${d.esp_part_uuid}, name=\"EFI system partition\"\nstart=$HEADER_SECTORS, size=${d.windows_sectors}, type=$DATA_GUID, uuid=${d.windows_part_uuid}, name=\"Basic data partition\"\n"
+}
+
+fn build_virtual_disk(d: VirtualDisk) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    std.sys.Fs.make_dir_all(STATE) catch { e => fail io_problem("Could not create $STATE", e) }
+    let layout = "$STATE/layout.img"
+    let header = "$STATE/header.img"
+    let total = HEADER_SECTORS + d.windows_sectors + FOOTER_SECTORS
+    std.sys.Fs.remove_tree(layout) catch { e => fail io_problem("Could not clear $layout", e) }
+    let _ = text("truncate", ["-s", "${total * 512}", layout.clone()])?
+    let made = output_with_input("sfdisk", ["--quiet", "--no-reread", "--no-tell-kernel", layout.clone()], partition_table(d))?
+    if !succeeded(made) { fail Problem { text: "Could not write the virtual partition table: ${made.stderr.trim()}" } }
+    let _ = text("dd", ["if=$layout", "of=$header", "bs=512", "count=$HEADER_SECTORS", "status=none"])?
+    let _ = text("dd", ["if=$layout", "of=$STATE/footer.img", "bs=512", "skip=${total - FOOTER_SECTORS}", "count=$FOOTER_SECTORS", "status=none"])?
+    std.sys.Fs.remove_tree(layout) catch { e => fail io_problem("Could not clear $layout", e) }
+    let _ = text("mkfs.fat", ["-F", "32", "-n", "SYSTEM", "--offset", "$ESP_START", header.clone(), "${ESP_SECTORS / 2}"])?
+    copy_boot_files(header, d.esp_part_uuid)?
+}
+
+const NEW_ESP: str = "/run/window-side-esp"
+const REAL_ESP: str = "/run/window-side-source"
+
+fn copy_boot_files(header: str, esp_part_uuid: str) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    for folder in [NEW_ESP, REAL_ESP] { std.sys.Fs.make_dir_all(folder) catch { e => fail io_problem("Could not create $folder", e) } }
+    let _ = text("mount", ["-o", "loop,offset=${ESP_START * 512},sizelimit=${ESP_SECTORS * 512}", header.clone(), NEW_ESP])?
+    defer quietly("umount", [NEW_ESP])
+    let device = "PARTUUID=$esp_part_uuid"
+    // On a shared drive this partition is usually already mounted at /boot; read it there.
+    let mounted = (text("findmnt", ["-n", "-o", "TARGET", "-S", device.clone()]) ?? "").split("\n")[0].clone()
+    if mounted != "" { copy_windows_boot(mounted, NEW_ESP)?; return }
+    let _ = text("mount", ["-o", "ro", device, REAL_ESP]) catch { e => fail e.because("Could not read the Windows EFI partition") }
+    defer quietly("umount", [REAL_ESP])
+    copy_windows_boot(REAL_ESP, NEW_ESP)?
+}
+
+fn copy_windows_boot(source: str, target: str) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let manager = "$source/EFI/Microsoft/Boot/bootmgfw.efi"
+    if !exists(manager) { fail problem("The EFI partition has no Windows boot manager") }
+    // Firmware without boot entries starts the fallback path.
+    std.sys.Fs.make_dir_all("$target/EFI/Boot") catch { e => fail io_problem("Could not create the fallback boot folder", e) }
+    let _ = text("cp", ["-r", "$source/EFI/Microsoft", "$target/EFI/"])?
+    let _ = text("cp", [manager, "$target/EFI/Boot/bootx64.efi"])?
+}
+
+test "entry paths follow Limine's nesting" {
+    let config = "timeout: 3\n/+Omarchy\n  comment: x\n  //linux-omarchy\n  ///snapshot\n  //window-side-gpu\n/Windows\n"
+    assert limine_path(config, "linux-omarchy") == .Some("Omarchy/linux-omarchy") && limine_path(config, "window-side-gpu") == .Some("Omarchy/window-side-gpu")
+    assert limine_path(config, "snapshot") is .None && limine_path(config, "missing") is .None
+}
+
+test "a link anywhere on the way stops a root write" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/etc/real")?
+        std.sys.Fs.symlink("/etc/real", "/etc/udev")?
+        assert crosses_link("/etc/udev/rules.d/70-window-side.rules") && !crosses_link("/etc/real/new/file")
+    }
+    assert folder_of("/etc/a/b.conf") == "/etc/a"
+}

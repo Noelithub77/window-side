@@ -1,0 +1,57 @@
+/// Installs the VM's packages on their own: no hardware detection, VM changes or boot writes.
+namespace ws
+
+@derive(Eq, Show, std.Json)
+pub struct PackageReport { environment: str = "local-packages", distro: Option<Distro>, desktop: str, omarchy: bool, missing: Vec<str> = [], installed: Vec<str> = [], status: str = "unsupported" }
+
+fn package_installed(d: Distro, package: str) -> bool needs { std.sys.Process } fails { Problem } {
+    let (program, args): (str, Vec<str>) = match d {
+        .Arch => ("pacman", ["-Q", "--", package.clone()])
+        .Debian => ("dpkg-query", ["-W", "-f=$${db:Status-Status}", package.clone()])
+        .Fedora => ("rpm", ["-q", "--quiet", "--", package.clone()])
+    }
+    let out = output(program, args) catch { e => fail e.because("Cannot query packages") }
+    succeeded(out) && (d != .Debian || out.stdout == "installed")
+}
+
+fn missing_packages(d: Distro) -> Vec<str> needs { std.sys.Process } fails { Problem } {
+    let out: Vec<str> = []
+    for p in d.required_packages() { if !package_installed(d, p)? { out.push(p.clone()) } }
+    out
+}
+
+/// Runs a package command as root in this terminal, with its output on standard error.
+fn as_root(command: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let args: Vec<str> = ["-c", "exec \"$$@\" >&2", "sh"]
+    if has_command("pkexec") { args.push("pkexec") }
+    else if has_command("sudo") { args.push("sudo"); args.push("--") }
+    else { fail problem("Install pkexec or sudo, then rerun ws setup packages --install") }
+    for word in command { args.push(word.clone()) }
+    let code = attached("/bin/sh", args)?
+    if code != 0u8 { fail Problem { text: "Package installation failed (exit status: $code); rerun ws setup packages --install to retry" } }
+}
+
+pub fn package_report(install: bool) -> PackageReport needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let distro = find_distro()
+    let desktop = std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "unknown"
+    let omarchy = has_command("omarchy")
+    std.sys.Stdio.eprintln("Environment: distro family=${match distro { .Some(d) => d.name(), .None => "unsupported" }}, desktop=$desktop, Omarchy=${if omarchy { "yes" } else { "no" }}")
+    let report = PackageReport { distro, desktop, omarchy }
+    let .Some(d) = distro else {
+        if install { fail problem("Unsupported distro family; install the VM tools listed in ws setup detect with your package manager") }
+        return report
+    }
+    report.missing = missing_packages(d)?
+    if install && report.missing.len() > 0 {
+        if d is .Debian { as_root(["apt-get", "update"])? }
+        let command = d.installer()
+        for p in report.missing { command.push(p.clone()) }
+        as_root(command)?
+        let left = missing_packages(d)?
+        if left.len() > 0 { fail Problem { text: "Package installation did not provide: ${std.text.join(left, ", ")}" } }
+        report.installed = report.missing.clone()
+        report.missing = []
+    }
+    report.status = if report.missing.len() == 0 { "ready" } else { "missing" }
+    report
+}

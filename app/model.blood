@@ -8,7 +8,8 @@ pub enum VmState { Running, Stopped, Paused, Stopping, Unavailable }
 @derive(Copy, Eq, Show)
 pub enum BootProfile { Normal, Gpu }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
 pub enum FirstBootStage { Start, Drivers, SignIn, Ready, GpuBoot, Complete }
 
 @derive(Copy, Eq, Show)

@@ -1,0 +1,73 @@
+/// Coding agents on this computer that can run setup from a prompt, opened in the person's own terminal.
+namespace ws
+
+@derive(Copy, Eq, Show)
+pub enum Agent { Claude, Codex, OpenCode }
+
+pub fn Agent.name(a: Agent) -> str { match a { .Claude => "Claude Code", .Codex => "Codex", .OpenCode => "OpenCode" } }
+fn Agent.program(a: Agent) -> str { match a { .Claude => "claude", .Codex => "codex", .OpenCode => "opencode" } }
+
+/// PATH first, then the per-user folders a desktop session's PATH often lacks.
+fn find_program(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let folders: Vec<str> = []
+    for f in (std.sys.Env.var("PATH") ?? "").split(":") { folders.push(f.clone()) }
+    for f in [".local/bin", ".bun/bin", ".npm-global/bin", ".opencode/bin", ".claude/local", ".cargo/bin"] { folders.push("$home/$f") }
+    for f in folders { if runs("$f/$program") { return .Some("$f/$program") } }
+    .None
+}
+
+pub fn find_agents() -> Vec<Agent> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Agent> = []
+    for a in [Agent.Claude, Agent.Codex, Agent.OpenCode] { if find_program(a.program()) is .Some(_) { out.push(a) } }
+    out
+}
+
+/// Terminals and what comes before the command they run.
+const TERMINALS: [(str, str); 11] = [("xdg-terminal-exec", ""), ("konsole", "-e"), ("ptyxis", "--"), ("gnome-terminal", "--"), ("kgx", "--"), ("ghostty", "-e"), ("alacritty", "-e"), ("kitty", ""), ("foot", ""), ("wezterm", "start --"), ("xterm", "-e")]
+
+/// The standard launcher, then the desktop's own terminal, then any other.
+fn terminal_order(desktop: str) -> Vec<str> {
+    let d = desktop.lower()
+    let out: Vec<str> = ["xdg-terminal-exec"]
+    if d.contains("kde") { out.push("konsole") } else if d.contains("gnome") { for t in ["ptyxis", "gnome-terminal", "kgx"] { out.push(t.clone()) } }
+    for (name, _) in TERMINALS { if !holds(out, name) { out.push(name.clone()) } }
+    out
+}
+
+fn agent_command(a: Agent, program: str, terminal: str, before: str) -> Vec<str> {
+    let out: Vec<str> = [terminal.clone()]
+    for w in words(before) { out.push(w.clone()) }
+    out.push(program.clone())
+    if a is .OpenCode { out.push("--prompt") }
+    out.push(AGENT_PROMPT.clone())
+    out
+}
+
+/// Opens the agent with the setup prompt. The terminal outlives the window.
+pub fn open_agent(a: Agent) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let .Some(program) = find_program(a.program()) else { fail Problem { text: "${a.name()} is not installed" } }
+    let folder = config_dir()
+    std.sys.Fs.make_dir_all(folder) catch { e => fail io_problem("Could not create $folder", e) }
+    for name in terminal_order(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "") {
+        let .Some(terminal) = find_program(name) else { continue }
+        let before = ""
+        for (known, words) in TERMINALS { if known == name { before = words.clone() } }
+        let args: Vec<str> = ["-f"]
+        for w in agent_command(a, program, terminal, before) { args.push(w.clone()) }
+        let cmd = command("setsid", args)
+        cmd.cwd = folder
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        let _ = std.sys.Process.run_status(cmd) catch { e => fail io_problem("Could not open ${a.name()}", e) }
+        return
+    }
+    fail problem("No terminal was found to open the agent in")
+}
+
+test "the agent gets the whole setup prompt as one argument" {
+    assert agent_command(.Claude, "/bin/claude", "/bin/wezterm", "start --") == ["/bin/wezterm", "start", "--", "/bin/claude", AGENT_PROMPT]
+    assert agent_command(.OpenCode, "/bin/opencode", "/bin/kitty", "") == ["/bin/kitty", "/bin/opencode", "--prompt", AGENT_PROMPT]
+    assert AGENT_PROMPT.contains("Ask me before running `ws setup apply`")
+    assert terminal_order("ubuntu:GNOME")[1] == "ptyxis" && terminal_order("KDE")[1] == "konsole" && terminal_order("").len() == 11
+}

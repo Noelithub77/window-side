@@ -94,9 +94,9 @@ pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
         .SavePassword(secret) => save_password(c.windows.user, secret)?
         .ForgetPassword => forget_password(c.windows.user)?
         .SetUpLookingGlass => { let _ = install_looking_glass(c)? }
-        .AddPanel => fail problem("Adding the Omarchy panel is not in the Blood app yet. Use ws setup plugin.")
+        .AddPanel => { let _ = add_panel()? }
         .Appear(_) => {}
-        .Restart(_) => fail problem("Restarting into the other boot entry is not in the Blood app yet. Use ws reboot.")
+        .Restart(profile) => restart_into(c, profile)?
     }
 }
 
@@ -112,11 +112,15 @@ fn launch(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.
             fail e
         }
     }
-    // A sign-in that fails leaves Windows running at its sign-in screen.
-    let signed = sign_in(c.vm.name, c.windows.user, 40) catch { Problem { .. } => .Refused }
-    if signed is .Refused { notify(.Normal, "Windows sign-in did not finish. Sign in from the console.") }
+    sign_in_after_start(c)
     show_windows(c, profile)?
     notify(.Normal, "Windows is running. Closing the viewer will not stop it.")
+}
+
+/// A sign-in that fails leaves Windows running at its sign-in screen.
+pub fn sign_in_after_start(c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let signed = sign_in(c.vm.name, c.windows.user, 40) catch { Problem { .. } => .Refused }
+    if signed is .Refused { notify(.Normal, "Windows sign-in did not finish. Sign in from the console.") }
 }
 
 /// Everything the host alone can tell; guest readings are added once Windows answers.

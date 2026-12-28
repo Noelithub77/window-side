@@ -22,7 +22,7 @@ priv fn shell(_s: ws.gui.App, mut sh: ui.app.Shell<ui.app.Main, ws.gui.Msg>) {
 priv fn draw(_w: ui.app.Main, s: ws.gui.App, mut v: ui.View<ws.gui.Msg>) { ws.gui.draw(s, mut v) }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.SystemProcess, std.sys.Clock.Live, std.tasks.PoolTasks, ui.WindowHost } {
         let args: Vec<str> = []
         while std.sys.Env.arg(args.len()) is .Some(word) { args.push(word) }
         // Background tasks may not touch the process environment, so everything reads one copy of it.

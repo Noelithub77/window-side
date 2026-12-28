@@ -1,0 +1,42 @@
+/// Windows Update, only ever checked or installed when asked.
+namespace ws
+
+fn updates_file() -> str needs { std.sys.Env } { "${state_dir()}/updates.json" }
+
+fn read_saved_updates() -> str needs { std.sys.Env, std.sys.Fs } {
+    let saved = read_trimmed(updates_file())
+    if saved == "" { "{\"checkedAt\":0,\"pending\":[]}" } else { saved }
+}
+
+fn run_updates(domain: str, install: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
+    let printed = powershell_ok(domain, WINDOWS_UPDATE_PS1, if install { "-Mode install" } else { "-Mode check" }, if install { 10800 } else { 1800 })?
+    let lines = std.text.lines(printed.trim())
+    let doc = std.json.Value.parse(if lines.len() > 0 { lines[lines.len() - 1].clone() } else { "" }) catch { std.json.Bad { .. } => fail problem("Windows Update sent an invalid report") }
+    let report = update_report(doc, epoch_seconds().to_u64())
+    save_private(updates_file(), report)?
+    print(report)?
+    if titles_in(doc, "failed").len() > 0 { 1 } else { 0 }
+}
+
+/// PowerShell prints a list of one as plain text.
+fn titles_in(doc: std.json.Value, key: str) -> Vec<str> {
+    let .Some(found) = field(doc, key) else { return [] }
+    if found.as_str() is .Some(one) { return [one.clone()] }
+    let out: Vec<str> = []
+    for item in items(found) { out.push((item.as_str() ?? "").clone()) }
+    out
+}
+
+fn update_report(doc: std.json.Value, now: u64) -> str {
+    let parts: Vec<str> = ["\"bootedAt\":${(field(doc, "bootedAt") ?? .Null).encode()}", "\"checkedAt\":$now"]
+    for key in ["failed", "installed", "pending"] { parts.push("\"$key\":${std.json.encode(titles_in(doc, key))}") }
+    parts.push("\"rebootRequired\":${(field(doc, "rebootRequired") ?? .Null).encode()}")
+    "{${std.text.join(parts, ",")}}"
+}
+
+pub fn epoch_seconds() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1e9 }
+
+test "a single update title is still a list" {
+    let doc = std.json.Value.parse("{\"pending\":\"KB1\",\"installed\":[],\"failed\":null,\"rebootRequired\":true,\"bootedAt\":\"t\"}")?
+    assert update_report(doc, 5) == "{\"bootedAt\":\"t\",\"checkedAt\":5,\"failed\":[],\"installed\":[],\"pending\":[\"KB1\"],\"rebootRequired\":true}"
+}

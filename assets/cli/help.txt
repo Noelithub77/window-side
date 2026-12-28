@@ -1,0 +1,359 @@
+===
+Run your dual-boot Windows install as a VM. Without a command, opens the window
+
+Usage: ws [COMMAND]
+
+Commands:
+  setup                Detect Windows, GPUs and CPUs, then configure the VM and boot profiles
+  config               Read, check and change config.json as JSON
+  define               Validate the host and define the libvirt domain from its current file
+  start                Start Windows headlessly, wait for its guest agent and sign in
+  launch               Start Windows if needed and show it in Looking Glass
+  console              Show running Windows without changing its state
+  stop                 Request a clean Windows shutdown
+  force-stop           Immediately power off the VM
+  reboot               Reboot Linux into the normal or GPU boot profile
+  looking-glass        Open the Looking Glass client
+  looking-glass-setup  Install the signed Looking Glass virtual display in running Windows
+  drivers              Attach the stable Windows guest-driver installer as a CD
+  status               Print the VM state and boot profile
+  metrics              Windows CPU, memory, uptime and network as JSON (10-second cache)
+  exec                 Run PowerShell as SYSTEM in Windows
+  copy                 Copy a host file into Windows, e.g. copy notes.txt 'C:\Users\Public\notes.txt'
+  ssh                  Key-only PowerShell over SSH, or --put/--get files (see ws ssh --help)
+  updates              Windows Update status, check or install
+  resolution           Save and apply a resolution on the VirtIO display of signed-in Windows
+  skills               Agent skills for Claude Code, Codex and OpenCode: status or install
+  sign-in              Type the keyring credential at the Windows sign-in screen
+  help                 Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+=== setup
+Detect Windows, GPUs and CPUs, then configure the VM and boot profiles
+
+Usage: ws setup <COMMAND>
+
+Commands:
+  first-boot  Install guest tools, then finish the compatibility-to-VirtIO boot transition
+  packages    Print missing VM packages as JSON; optionally install them through pkexec or sudo
+  plugin      Install or repair the bundled Omarchy plugin, preserving existing symlinks
+  detect      Print what was found as JSON
+  plan        Print the files and changes setup would make as JSON, without writing anything
+  apply       Apply the plan; asks for the admin password once
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+=== setup first-boot
+Install guest tools, then finish the compatibility-to-VirtIO boot transition
+
+Usage: ws setup first-boot <COMMAND>
+
+Commands:
+  status   Read readiness as JSON; does not boot or change Windows
+  start    Boot Windows, attach the driver CD and open the console
+  finish   Provision Windows and cleanly restart it with VirtIO; closes Windows apps
+  recover  Restore the saved SATA configuration while Windows is stopped
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+=== setup first-boot status
+Read readiness as JSON; does not boot or change Windows
+
+Usage: ws setup first-boot status
+
+Options:
+  -h, --help  Print help
+=== setup first-boot start
+Boot Windows, attach the driver CD and open the console
+
+Usage: ws setup first-boot start
+
+Options:
+  -h, --help  Print help
+=== setup first-boot finish
+Provision Windows and cleanly restart it with VirtIO; closes Windows apps
+
+Usage: ws setup first-boot finish
+
+Options:
+  -h, --help  Print help
+=== setup first-boot recover
+Restore the saved SATA configuration while Windows is stopped
+
+Usage: ws setup first-boot recover
+
+Options:
+  -h, --help  Print help
+=== setup packages
+Print missing VM packages as JSON; optionally install them through pkexec or sudo
+
+Usage: ws setup packages [OPTIONS]
+
+Options:
+      --install
+  -h, --help     Print help
+=== setup plugin
+Install or repair the bundled Omarchy plugin, preserving existing symlinks
+
+Usage: ws setup plugin
+
+Options:
+  -h, --help  Print help
+=== setup detect
+Print what was found as JSON
+
+Usage: ws setup detect
+
+Options:
+  -h, --help  Print help
+=== setup plan
+Print the files and changes setup would make as JSON, without writing anything
+
+Usage: ws setup plan [OPTIONS]
+
+Options:
+      --windows <WINDOWS>        Windows partition, e.g. /dev/nvme0n1p3
+      --gpu <GPU>                GPU PCI address to pass through, or `none`
+      --memory-gib <MEMORY_GIB>
+      --vcpus <VCPUS>
+      --plugin <PLUGIN>          Install the Omarchy panel plugin [possible values: true, false]
+  -h, --help                     Print help
+=== setup apply
+Apply the plan; asks for the admin password once
+
+Usage: ws setup apply [OPTIONS]
+
+Options:
+      --windows <WINDOWS>        Windows partition, e.g. /dev/nvme0n1p3
+      --gpu <GPU>                GPU PCI address to pass through, or `none`
+      --memory-gib <MEMORY_GIB>
+      --vcpus <VCPUS>
+      --plugin <PLUGIN>          Install the Omarchy panel plugin [possible values: true, false]
+  -h, --help                     Print help
+=== config
+Read, check and change config.json as JSON
+
+Usage: ws config <COMMAND>
+
+Commands:
+  path      Print the config and schema paths as JSON
+  show      Print the whole config as JSON, defaults included
+  get       Print one value as JSON, e.g. `ws config get vm.memory_mib`
+  set       Change one value; VM values redefine stopped Windows, e.g. `ws config set vm.vcpus 8`
+  validate  Check the config file; exits 1 with the reason when it is invalid
+  schema    Print the JSON Schema of config.json
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+=== config path
+Print the config and schema paths as JSON
+
+Usage: ws config path
+
+Options:
+  -h, --help  Print help
+=== config show
+Print the whole config as JSON, defaults included
+
+Usage: ws config show
+
+Options:
+  -h, --help  Print help
+=== config get
+Print one value as JSON, e.g. `ws config get vm.memory_mib`
+
+Usage: ws config get <KEY>
+
+Arguments:
+  <KEY>
+
+Options:
+  -h, --help  Print help
+=== config set
+Change one value; VM values redefine stopped Windows, e.g. `ws config set vm.vcpus 8`
+
+Usage: ws config set <KEY> <VALUE>
+
+Arguments:
+  <KEY>
+  <VALUE>  JSON value; text fields take plain text
+
+Options:
+  -h, --help  Print help
+=== config validate
+Check the config file; exits 1 with the reason when it is invalid
+
+Usage: ws config validate
+
+Options:
+  -h, --help  Print help
+=== config schema
+Print the JSON Schema of config.json
+
+Usage: ws config schema
+
+Options:
+  -h, --help  Print help
+=== define
+Validate the host and define the libvirt domain from its current file
+
+Usage: ws define
+
+Options:
+  -h, --help  Print help
+=== start
+Start Windows headlessly, wait for its guest agent and sign in
+
+Usage: ws start
+
+Options:
+  -h, --help  Print help
+=== launch
+Start Windows if needed and show it in Looking Glass
+
+Usage: ws launch
+
+Options:
+  -h, --help  Print help
+=== console
+Show running Windows without changing its state
+
+Usage: ws console
+
+Options:
+  -h, --help  Print help
+=== stop
+Request a clean Windows shutdown
+
+Usage: ws stop
+
+Options:
+  -h, --help  Print help
+=== force-stop
+Immediately power off the VM
+
+Usage: ws force-stop
+
+Options:
+  -h, --help  Print help
+=== reboot
+Reboot Linux into the normal or GPU boot profile
+
+Usage: ws reboot <PROFILE>
+
+Arguments:
+  <PROFILE>  [possible values: normal, gpu]
+
+Options:
+  -h, --help  Print help
+=== looking-glass
+Open the Looking Glass client
+
+Usage: ws looking-glass
+
+Options:
+  -h, --help  Print help
+=== looking-glass-setup
+Install the signed Looking Glass virtual display in running Windows
+
+Usage: ws looking-glass-setup
+
+Options:
+  -h, --help  Print help
+=== drivers
+Attach the stable Windows guest-driver installer as a CD
+
+Usage: ws drivers
+
+Options:
+  -h, --help  Print help
+=== status
+Print the VM state and boot profile
+
+Usage: ws status
+
+Options:
+  -h, --help  Print help
+=== metrics
+Windows CPU, memory, uptime and network as JSON (10-second cache)
+
+Usage: ws metrics
+
+Options:
+  -h, --help  Print help
+=== exec
+Run PowerShell as SYSTEM in Windows
+
+Usage: ws exec [OPTIONS] [COMMAND]
+
+Arguments:
+  [COMMAND]  PowerShell command
+
+Options:
+      --file <FILE>        PowerShell script to run instead
+      --timeout <TIMEOUT>  Seconds to wait [default: 600]
+      --json               Print exitCode, stdout and stderr as JSON
+  -h, --help               Print help
+=== copy
+Copy a host file into Windows, e.g. copy notes.txt 'C:\Users\Public\notes.txt'
+
+Usage: ws copy <SOURCE> <TARGET>
+
+Arguments:
+  <SOURCE>
+  <TARGET>
+
+Options:
+  -h, --help  Print help
+=== updates
+Windows Update status, check or install
+
+Usage: ws updates <ACTION>
+
+Arguments:
+  <ACTION>  [possible values: status, check, install]
+
+Options:
+  -h, --help  Print help
+=== resolution
+Save and apply a resolution on the VirtIO display of signed-in Windows
+
+Usage: ws resolution [OPTIONS]
+
+Options:
+      --width <WIDTH>    [default: 2560]
+      --height <HEIGHT>  [default: 1440]
+      --json
+  -h, --help             Print help
+=== skills
+Agent skills for Claude Code, Codex and OpenCode: status or install
+
+Usage: ws skills [ACTION]
+
+Arguments:
+  [ACTION]  [default: status] [possible values: status, install]
+
+Options:
+  -h, --help  Print help
+=== ssh
+Usage: ws ssh [PowerShell command]
+       ws ssh --put LOCAL 'C:/path/file'
+       ws ssh --get 'C:/path/file' LOCAL
+Connect as the configured Windows user through key-only SSH to the running guest.
+Requires Windows OpenSSH and a host key pinned through the guest agent.
+=== sign-in
+Type the keyring credential at the Windows sign-in screen
+
+Usage: ws sign-in [OPTIONS] [ACTION]
+
+Arguments:
+  [ACTION]  [default: run] [possible values: run, setup, forget]
+
+Options:
+      --wait <WAIT>  Seconds to wait for the desktop session [default: 40]
+  -h, --help         Print help

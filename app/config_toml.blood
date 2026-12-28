@@ -1,0 +1,31 @@
+/// Reads the TOML config used before JSON: sections of strings, whole numbers, booleans and lists of strings.
+namespace ws
+
+/// The same document as JSON. Values are already valid JSON in this subset, once single quotes are gone.
+pub fn json_from_toml(text: str) -> str fails { Problem } {
+    let sections: Vec<str> = []
+    let fields: Vec<str> = []
+    let name = ""
+    for raw in std.text.lines(text) {
+        let line = raw.trim()
+        if line == "" || line.starts_with("#") { continue }
+        if line.starts_with("[") && line.ends_with("]") {
+            if name != "" { sections.push("${std.json.encode(name)}:{${std.text.join(fields, ",")}}") }
+            name = line[1..line.len() - 1].trim().clone()
+            fields = []
+            continue
+        }
+        let key = line.split("=")[0]
+        if key.len() == line.len() || name == "" { fail Problem { text: "Could not read this line of the old configuration: $line" } }
+        let value = line[key.len() + 1..line.len()].trim()
+        let plain = value.len() >= 2 && value.starts_with("'") && value.ends_with("'")
+        fields.push("${std.json.encode(key.trim())}:${if plain { std.json.encode(value[1..value.len() - 1]) } else { value.clone() }}")
+    }
+    if name != "" { sections.push("${std.json.encode(name)}:{${std.text.join(fields, ",")}}") }
+    "{${std.text.join(sections, ",")}}"
+}
+
+test "an old TOML config becomes the same config" {
+    let c = Config.parse(json_from_toml("# kept\n[vm]\nname = \"fixture\"\nmemory_mib = 8192\nvcpus = 4\nvirtio = false\n[disk]\nid = 'a=b'\nwindows_partition_uuid = \"u\"\n[windows]\nuser = \"t\"\nrefresh_hz = \"60\"\n[hooks]\nbefore_start = [\"a\", \"b\"]\n")?)?
+    assert c.vm.memory_mib == 8192 && !c.vm.virtio && c.disk.id == "a=b" && c.hooks.before_start == ["a", "b"]
+}

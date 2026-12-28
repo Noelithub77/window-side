@@ -18,6 +18,8 @@ pub struct Snapshot {
     network_sent_bytes: Option<f64> = .None
     process_count: f64
     reboot_required: Option<bool> = .None
+    /// Seconds since 1970, added when a reading is kept for the next request.
+    sampled_at: f64 = 0.0
 }
 
 fn counts(value: f64) -> bool { std.f64.is_finite(value) && value >= 0.0 }

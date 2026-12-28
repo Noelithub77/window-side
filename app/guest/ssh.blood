@@ -1,0 +1,38 @@
+/// Key-only SSH and file copies to the running guest.
+namespace ws
+
+/// The one IPv4 lease on libvirt's default network.
+fn guest_address(leases: str) -> str fails { Problem } {
+    let found: Vec<str> = []
+    for line in std.text.lines(leases) {
+        let parts = words(line)
+        if parts.len() >= 4 && parts[2] == "ipv4" { found.push(parts[3].split("/")[0].clone()) }
+    }
+    if found.len() != 1 || !found[0].starts_with("192.168.122.") { fail problem("Expected exactly one libvirt guest address on the default VM bridge.") }
+    found[0].clone()
+}
+
+pub fn ssh(c: Config, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let hosts = "${state_dir()}/ssh_known_hosts"
+    if !exists(hosts) { fail problem("Pin the Windows SSH host key through the guest agent first.") }
+    let address = guest_address(virsh(["domifaddr", c.vm.name.clone(), "--source", "lease"])?)?
+    let all: Vec<str> = ["-F", "/dev/null", "-i", "${std.sys.Env.var("HOME") ?? "/"}/.ssh/id_ed25519"]
+    for option in ["BatchMode=yes", "IdentitiesOnly=yes", "ConnectTimeout=8", "StrictHostKeyChecking=yes", "HostKeyAlias=window-side", "UserKnownHostsFile=$hosts", "User=${c.windows.user}"] { all.push("-o"); all.push(option.clone()) }
+    let put = args.len() > 0 && args[0] == "--put"
+    if put || (args.len() > 0 && args[0] == "--get") {
+        if args.len() != 3 { fail problem("Give a source and destination; use --help.") }
+        all.push("--")
+        all.push(if put { args[1].clone() } else { "$address:${args[1]}" })
+        all.push(if put { "$address:${args[2]}" } else { args[2].clone() })
+        return attached("scp", all)?
+    }
+    all.push(address)
+    for a in args { all.push(a.clone()) }
+    attached("ssh", all)?
+}
+
+test "only a single address on the VM's own network is used" {
+    let lease = " vnet0 52:54:00:00:00:01 ipv4 192.168.122.20/24\n"
+    assert guest_address(" Name MAC Protocol Address\n-----\n$lease")? == "192.168.122.20"
+    for bad in ["", "$lease$lease", lease.replace("192.168.122", "10.0.0")] { assert (try { let _ = guest_address(bad)?; true } catch { Problem { .. } => false }) == false }
+}

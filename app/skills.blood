@@ -1,0 +1,51 @@
+/// The agent skills that ship with ws, installed where Claude Code, Codex and OpenCode look for them.
+namespace ws
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum SkillState {
+    Current, Outdated, Missing
+    /// A link, usually to a copy in dotfiles, which ws leaves alone.
+    Linked
+    Installed, Updated
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Skill { path: str, skill: str, state: SkillState }
+
+fn skill_state(path: str, contents: str) -> SkillState needs { std.sys.Fs } {
+    if is_link(folder_of(path)) || is_link(path) { return .Linked }
+    if !exists(path) { return .Missing }
+    if (std.sys.Fs.read_text(path) ?? "") == contents { .Current } else { .Outdated }
+}
+
+/// `~/.agents/skills` serves Codex and OpenCode; Claude Code reads only its own folder.
+pub fn list_skills(home: str, claude: bool, install: bool) -> Vec<Skill> needs { std.sys.Fs } fails { Problem } {
+    let out: Vec<Skill> = []
+    for root in [".agents/skills", ".claude/skills"] {
+        if root == ".claude/skills" && !claude { continue }
+        for (skill, contents) in SKILL_FILES {
+            let path = "$home/$root/$skill/SKILL.md"
+            let state = skill_state(path, contents)
+            if install && (state is .Missing || state is .Outdated) {
+                std.sys.Fs.make_dir_all(folder_of(path)) catch { e => fail io_problem("Could not create the folder for $path", e) }
+                save_text(path, contents)?
+                state = if state is .Missing { .Installed } else { .Updated }
+            }
+            out.push(Skill { path, skill: skill.clone(), state })
+        }
+    }
+    out
+}
+
+test "missing skills are written, stale ones replaced and links left alone" {
+    provide { std.sys.MemFs() } {
+        assert list_skills("/h", false, false)?.len() == 3
+        for s in list_skills("/h", true, true)? { assert s.state is .Installed }
+        std.sys.write_text("/h/.agents/skills/window-side/SKILL.md", "old")?
+        std.sys.Fs.remove_tree("/h/.claude/skills/window-side")?
+        std.sys.Fs.symlink("/elsewhere", "/h/.claude/skills/window-side")?
+        let again = list_skills("/h", true, true)?
+        assert again[0].state is .Updated && again[1].state is .Current && again[3].state is .Linked
+    }
+}

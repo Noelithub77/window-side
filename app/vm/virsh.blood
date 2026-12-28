@@ -16,6 +16,12 @@ pub fn vm_state(domain: str) -> (VmState, Option<str>) needs { std.sys.Process }
     (state, if state is .Unavailable { .Some("VM status unavailable") } else { .None })
 }
 
+/// libvirt's own word for the state, such as `shut off`, or empty when it cannot say.
+pub fn raw_state(domain: str) -> str needs { std.sys.Process } {
+    let printed = virsh(["domstate", domain.clone()]) catch { Problem { .. } => "" }
+    printed.split("\n")[0].lower()
+}
+
 fn state_of(raw: str) -> VmState {
     let word = raw.trim()
     if word == "running" { .Running } else if word == "shut off" { .Stopped } else if word == "paused" { .Paused } else if word == "in shutdown" { .Stopping } else { .Unavailable }
