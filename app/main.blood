@@ -105,6 +105,10 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
             state.asked = .None
             request(live, asked, move action)
         }
+        if state.give_up {
+            state.give_up = false
+            live.with_mutex { mut l => if l.working { l.given_up = true } }
+        }
         if state.pasting {
             state.pasting = false
             let _ = r.with_window(ui.app.MAIN) { mut w => if w.clipboard_read() is .Some(text) { state.type_in(text) } }
@@ -114,8 +118,10 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
             let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) }
             state.copying = .None
         }
+        let near = match r.window(ui.app.MAIN) { .Some(info) => info.focused, .None => false }
         live.with_mutex { mut l =>
             l.watched = state.shown
+            l.near = near
             if l.seen != seen { seen = l.seen; state.accept(mut l) }
         }
         state.settle()

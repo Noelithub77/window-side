@@ -7,8 +7,8 @@ pub enum Urgency { Low, Normal, Critical }
 pub fn notify(urgency: Urgency, message: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let level = match urgency { .Low => "low", .Normal => "normal", .Critical => "critical" }
     if has_command("omarchy") {
-        let _ = output("omarchy", ["notification", "send", "--app-name", "window-side", "-u", level, "-g", "", "window-side", message.clone()]) catch { Problem { .. } => return }
+        detach("omarchy", ["notification", "send", "--app-name", "window-side", "-u", level, "-g", "", "window-side", message.clone()]) catch { Problem { .. } => return }
     } else {
-        let _ = output("notify-send", ["-a", "window-side", "-u", level, "window-side", message.clone()]) catch { Problem { .. } => return }
+        detach("notify-send", ["-a", "window-side", "-u", level, "window-side", message.clone()]) catch { Problem { .. } => return }
     }
 }

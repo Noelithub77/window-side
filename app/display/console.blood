@@ -8,7 +8,7 @@ pub fn open_console(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
     if raise(target) { return }
     close(target)
     // Shift+F12 reliably releases virt-viewer's pointer grab on Wayland.
-    let _ = text("setsid", ["-f", "virt-viewer", "--connect", URI, "--attach", "--class=window-side", "--name=window-side",
+    detach("virt-viewer", ["--connect", URI, "--attach", "--class=window-side", "--name=window-side",
         "--auto-resize=never", "--hotkeys=release-cursor=shift+f12", "--reconnect", "--wait", "--zoom=100", domain.clone()]) catch { e => fail e.because("Could not start virt-viewer") }
     // Hyprland may open it on another workspace and tiled; bring it here full screen.
     if desktop() is .Hyprland {

@@ -18,7 +18,7 @@ pub enum Msg {
     Step(bool)
     Press(Word)
     Tick
-    Launch, Console, Stop, ForceStop
+    Launch, GiveUp, Console, Stop, ForceStop
     Owner(ws.BootProfile)
     Ask(Option<ws.BootProfile>)
     Change, SetUpLookingGlass, AddPanel
@@ -55,6 +55,9 @@ pub struct App {
     /// The resolution picked in this window.
     size: Option<u64> = .None
     busy: Option<str> = .None
+    /// Windows is starting and can still be cancelled, and whether it just was.
+    launching: bool = false
+    give_up: bool = false
     pending: Option<Msg> = .None
     step: u64 = 48
     /// Synthetic data: nothing here reaches the host.
@@ -128,7 +131,11 @@ pub fn App.accept(mut s: App, mut live: ws.Live) {
     if live.offer is .Some(offer) { s.wizard.accept_offer(offer); live.offer = .None }
     if live.shot is .Some(_) { s.shot = std.mem.take(mut live.shot); s.fresh = true }
     if live.draft is .Some(d) { s.wizard.draft = .Some(d.clone()); live.draft = .None }
-    if !live.working { s.busy = .None; s.wizard.looking = false; s.settled() }
+    if live.stage is .Some(stage) {
+        s.launching = !live.given_up
+        s.busy = .Some(if live.given_up { "Cancelling" } else { stage.clone() })
+    }
+    if !live.working { s.busy = .None; s.launching = false; s.wizard.looking = false; s.settled() }
     if !s.status.live() { s.sheet = .None }
 }
 
@@ -225,6 +232,7 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Done => {
             s.busy = .None
+            s.launching = false
             if s.wizard.applying { s.status = ws.fixture_status("first-boot-start") ?? s.status }
             s.settled()
             let after = s.pending.clone()
@@ -245,7 +253,13 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.picture = ui.ImageId.none(); s.asleep = ui.ImageId.none(); s.fresh = true } else { cmds.quit() }
         .Quit => cmds.quit()
         .BusReady => s.bus_ready = true
-        .Launch => s.start("Starting", .Launch, .Launch, mut cmds)
+        .Launch => if s.busy is .None { s.start("Starting", .Launch, .Launch, mut cmds); s.launching = true }
+        .GiveUp => {
+            if !s.launching { return }
+            s.launching = false
+            s.busy = .Some("Cancelling")
+            if s.fixture { s.pending = .None } else { s.give_up = true }
+        }
         .Console => s.start("Opening", .Open, .Console, mut cmds)
         .Stop => s.start("Shutting down", .Stop, .Stop, mut cmds)
         .ForceStop => s.start("Stopping", .ForceStop, .Stop, mut cmds)

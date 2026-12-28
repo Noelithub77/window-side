@@ -99,6 +99,11 @@ pub fn last_shown_in_looking_glass() -> bool needs { std.sys.Env, std.sys.Fs } {
 
 /// Opens Windows in the best viewer this session allows.
 pub fn show_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    // The app, the tray and the panel can all ask at once. Whoever comes second finds the viewer open.
+    let state = state_dir()
+    std.sys.Fs.make_dir_all(state) catch { e => fail io_problem("Could not create $state", e) }
+    let lock = std.sys.Fs.lock_path("$state/viewer.lock") catch { e => fail io_problem("Could not lock the viewer", e) }
+    defer lock.release()
     if profile == .Some(.Gpu) { open_looking_glass(c, profile)?; return }
     if raise(viewer()) { return }
     if prepare_display(c.vm.name) { open_looking_glass(c, profile)? } else { open_console(c.vm.name)? }

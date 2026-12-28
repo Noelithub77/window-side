@@ -97,7 +97,7 @@ pub fn finish_first_boot(c: Config) -> FirstBootReport needs { std.sys.Env, std.
     stop_windows(domain)?
     redefine(next, plan.domain_xml)?
     start_windows(next, profile) catch { e => fail e.because("VirtIO start failed; SATA recovery files are in the window-side state directory") }
-    wait_for_agent(domain) catch { e => fail e.because("VirtIO boot is unverified; compatibility recovery files are in the window-side state directory") }
+    wait_for_agent(domain, || false) catch { e => fail e.because("VirtIO boot is unverified; compatibility recovery files are in the window-side state directory") }
     next.windows.provisioned = true
     next.save()?
     first_boot_status(next)?

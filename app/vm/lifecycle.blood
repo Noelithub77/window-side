@@ -159,11 +159,18 @@ pub fn start_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.En
     std.sys.write_text("$state/started-at", started) catch { e => fail io_problem("Could not record the start time", e) }
 }
 
-pub fn wait_for_agent(domain: str) needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
+/// Whether Windows has come far enough to answer questions.
+pub fn agent_answers(domain: str) -> bool needs { std.sys.Process } fails { Problem } {
+    if ping(domain) { return true }
+    let (state, _) = vm_state(domain)
+    if state is .Stopped { fail problem("Windows stopped while booting.") }
+    false
+}
+
+/// Returns early once `given_up` says nobody waits any more.
+pub fn wait_for_agent(domain: str, given_up: || -> bool) needs { std.sys.Process, std.tasks.Tasks } fails { Problem } {
     for _ in 0..90u64 {
-        if ping(domain) { return }
-        let (state, _) = vm_state(domain)
-        if state is .Stopped { fail problem("Windows stopped while booting.") }
+        if given_up() || agent_answers(domain)? { return }
         std.tasks.sleep(std.time.seconds(2)) catch { std.tasks.Cancelled {} => return }
     }
     fail problem("Windows is running, but its guest agent did not answer within three minutes.")
@@ -171,13 +178,20 @@ pub fn wait_for_agent(domain: str) needs { std.sys.Process, std.tasks.Tasks } fa
 
 fn forget_run_state() needs { std.sys.Env, std.sys.Fs } { std.sys.Fs.remove("${state_dir()}/started-at") catch { std.sys.IoError { .. } => return } }
 
-pub fn stop_windows(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
-    if !is_on(domain) { return }
-    notify(.Normal, "Requesting a clean Windows shutdown.")
+fn ask_to_stop(domain: str) needs { std.sys.Process } fails { Problem } {
     let _ = virsh(["shutdown", domain.clone(), "--mode", "agent"]) catch {
         _ => virsh(["shutdown", domain.clone(), "--mode", "acpi"]) catch { e => fail e.because("Could not request a clean shutdown.") }
     }
-    for _ in 0..120u64 {
+}
+
+/// The same question when a refusal only means asking again later.
+fn asked_to_stop(domain: str) -> bool needs { std.sys.Process } { try { ask_to_stop(domain)?; true } catch { Problem { .. } => false } }
+
+pub fn stop_windows(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    if !is_on(domain) { return }
+    notify(.Normal, "Requesting a clean Windows shutdown.")
+    ask_to_stop(domain)?
+    for second in 1..121u64 {
         // Only libvirt saying "shut off" counts; a failed question is not an answer.
         let (state, _) = vm_state(domain)
         if state is .Stopped {
@@ -185,6 +199,8 @@ pub fn stop_windows(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
             notify(.Normal, "Windows has stopped.")
             return
         }
+        // A Windows that is still booting misses the first request.
+        if second % 15 == 0 { let _ = asked_to_stop(domain) }
         std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled {} => return }
     }
     fail problem("Windows did not stop within two minutes. Use force-stop only if Windows is stuck.")

@@ -792,7 +792,7 @@ static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, in
 }
 // As sharp as the sharpest output the window is on; on none, it keeps the scale it has.
 static void follow_output_scale(LinuxShell *s) {
-    if (s->wl_comp_ver < 3u) return;
+    if (s->wl_comp_ver < 3u || s->wl_viewport) return;
     int32_t sc = 0;
     for (uint32_t i = 0; i < s->out_n; i++) if (s->out_shows[i] && s->out_scale[i] > sc) sc = s->out_scale[i];
     if (sc > 4) sc = 4;
@@ -802,6 +802,18 @@ static void follow_output_scale(LinuxShell *s) {
     resize_gpu_for_shell(s);
     ui_linux_request_repaint(s);
 }
+// The compositor's exact scale for this window, in 120ths.
+static void frac_preferred(void *d, struct wp_fractional_scale_v1 *f, uint32_t in_120ths) {
+    (void)f;
+    LinuxShell *s = d;
+    float sc = fminf(fmaxf((float)in_120ths / 120.0f, 0.5f), 4.0f);
+    if (sc == s->scale) return;
+    s->scale = sc;
+    if (!s->gpu) return;
+    resize_gpu_for_shell(s);
+    ui_linux_request_repaint(s);
+}
+static const struct wp_fractional_scale_v1_listener frac_l = { .preferred_scale = frac_preferred };
 static void out_done(void *d, struct wl_output *o) { (void)o; follow_output_scale(d); }
 static void out_scale(void *d, struct wl_output *o, int32_t factor) {
     LinuxShell *s = d;
@@ -1038,6 +1050,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !s->cur_mgr) {
         s->cur_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
+    } else if (strcmp(iface, wp_viewporter_interface.name) == 0 && !s->wl_viewporter) {
+        s->wl_viewporter = wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
+    } else if (strcmp(iface, wp_fractional_scale_manager_v1_interface.name) == 0 && !s->frac_mgr) {
+        s->frac_mgr = wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1);
 #if UI_LINUX_HAS_TEXT_INPUT
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
@@ -1164,6 +1180,10 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     }
     destroy_toplevel(s);
     wayland_drop_frame(s);
+    if (s->frac) { wp_fractional_scale_v1_destroy(s->frac); s->frac = NULL; }
+    if (s->wl_viewport) { wp_viewport_destroy(s->wl_viewport); s->wl_viewport = NULL; }
+    if (s->frac_mgr) { wp_fractional_scale_manager_v1_destroy(s->frac_mgr); s->frac_mgr = NULL; }
+    if (s->wl_viewporter) { wp_viewporter_destroy(s->wl_viewporter); s->wl_viewporter = NULL; }
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
     release_wl_keyboard(s);
     release_wl_pointer(s);
@@ -1220,7 +1240,12 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     s->wl_surf = wl_compositor_create_surface(s->wl_comp);
     if (!s->wl_surf) goto fail;
     wl_surface_add_listener(s->wl_surf, &wl_surf_l, s);
-    if (s->wl_comp_ver >= 3u) {
+    if (s->wl_viewporter && s->frac_mgr) {
+        s->wl_viewport = wp_viewporter_get_viewport(s->wl_viewporter, s->wl_surf);
+        s->frac = wp_fractional_scale_manager_v1_get_fractional_scale(s->frac_mgr, s->wl_surf);
+        if (!s->wl_viewport || !s->frac) goto fail;
+        wp_fractional_scale_v1_add_listener(s->frac, &frac_l, s);
+    } else if (s->wl_comp_ver >= 3u) {
         wl_surface_set_buffer_scale(s->wl_surf, sc);
         s->wl_buffer_scale = sc;
     }

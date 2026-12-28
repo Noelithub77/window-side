@@ -27,7 +27,12 @@ fn draw_title(s: App, mut v: ui.View<Msg>) {
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
             label(mut v, "name", "Windows", 58.0, FACE_LIGHT, white(0.98))
             let line = state_line(s)
-            if line != "" { label(mut v, "state", line, 15.0, FACE_TEXT, white(0.66)) }
+            if line != "" {
+                v.row("now", ui.Box { w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                    if s.launching { ui.kit.spinner(mut v, "i", 14.0, white(0.66)) }
+                    label(mut v, "state", line, 15.0, FACE_TEXT, white(0.66))
+                }
+            }
         }
         icon_button(mut v, "settings", "Settings", .SlidersHorizontal, .Go(.Settings))
         if live && s.busy is .None {
@@ -35,7 +40,9 @@ fn draw_title(s: App, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 112 }, ui.Mods {}, .Open(.Power))
         }
         v.spacer("air", .Fixed(6.0), .Fixed(1.0))
-        if live {
+        if s.launching {
+            primary(mut v, "give-up", "Cancel", false, .GiveUp)
+        } else if live {
             primary(mut v, "open", "Open", s.busy is .Some(_), .Console)
         } else {
             primary(mut v, "launch", "Launch", s.busy is .Some(_) || s.waiting, .Launch)

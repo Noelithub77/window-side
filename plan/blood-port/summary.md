@@ -22,7 +22,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 
 ## Open
 
-- Never tried against the real Windows: `secret-tool` sign-in, opening Looking Glass, reading its picture, and setup from the live window.
+- Setup from the live window has never been tried for real. Starting, showing the desktop picture, opening Looking Glass and shutting down have.
 - Screen readers: the window describes its controls, but the build leaves out the D-Bus bridge that would announce them.
 
 ## Ported
@@ -38,6 +38,8 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 
 ## How it runs
 
+- A start says how far it is and can be cancelled, which asks Windows to shut down cleanly. One lock lets the app, tray and panel open Windows one at a time.
+- Each reading starts PowerShell inside Windows, so none are taken while Windows starts or stops, and only every ten seconds while another window is in use.
 - The picture of Windows is taken every six seconds while the window is open: the newest frame in Looking Glass's shared memory (`app/display/frame.blood`), or a libvirt screenshot. Updating the viewer may move that memory layout, so its version numbers are checked.
 - `app/live.blood` has two background tasks: one watches Windows every two seconds, one runs button actions. The window only copies finished results, so it never waits for libvirt.
 - `WS_GUI_FIXTURE=status` (or `stopped`, `unavailable`, ...) shows synthetic data and reaches nothing on the host. Without it the window is live.

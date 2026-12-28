@@ -53,10 +53,14 @@ fn run(a: Asked) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys
     else if name == "define" { setup_domain(c, profile)? }
     else if name == "start" {
         start_windows(c, profile)?
-        wait_for_agent(domain)?
+        wait_for_agent(domain, || false)?
         sign_in_after_start(c)
     }
-    else if name == "launch" { perform(.Launch)? }
+    else if name == "launch" {
+        let live = std.sync.Shared.new_mutex<Live>(Live {})
+        defer live.release_mutex()
+        launch(live)?
+    }
     else if name == "console" { perform(.Open)? }
     else if name == "stop" || name == "force-stop" {
         if !is_on(domain) {

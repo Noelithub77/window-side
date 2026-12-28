@@ -12,6 +12,13 @@ pub fn output(program: str, args: [str]) -> std.sys.Output needs { std.sys.Proce
     try { std.sys.Process.run_status(command(program, args))? } catch { e => fail io_problem("Could not run $program", e) }
 }
 
+/// Starts a program that lives on by itself. Its output goes nowhere, since an open pipe would keep ws waiting for it.
+pub fn detach(program: str, args: [str]) needs { std.sys.Process } fails { Problem } {
+    let all: Vec<str> = ["-f", "sh", "-c", "exec \"$@\" >/dev/null 2>&1", "sh", program.clone()]
+    for a in args { all.push(a.clone()) }
+    if !succeeded(output("setsid", all)?) { fail Problem { text: "Could not start $program" } }
+}
+
 /// Like `output`, with `input` on standard input, out of the process list.
 pub fn output_with_input(program: str, args: [str], input: str) -> std.sys.Output needs { std.sys.Process } fails { Problem } {
     try {

@@ -8,10 +8,15 @@ pub struct Live {
     seen: u64 = 0
     /// An action is running, or why the last one failed.
     working: bool = false
+    /// How far a start has come, and whether the person cancelled it.
+    stage: Option<str> = .None
+    given_up: bool = false
     problem: Option<str> = .None
     desk: Desk = Desk {}
     /// The window is open, so readings from inside Windows are worth asking for.
     watched: bool = true
+    /// And it is the window in use. Each reading costs Windows a PowerShell start, so otherwise they are rare.
+    near: bool = true
     /// Whether the Windows password is in the keyring; `.None` when it cannot be asked.
     saved: Option<bool> = .None
     /// Finished setup answers, until the window takes them.
@@ -32,21 +37,27 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
     live.with_mutex { mut l => l.desk = desk.clone(); l.saved = saved; l.shot = move old; l.seen += 1 }
     let newest: Option<Picture> = .None
     let turn: u64 = 0
+    let stopping = false
     loop {
         let status = read_progress()
         let reading: Option<Snapshot> = .None
-        let watched = live.with_mutex { mut l => l.watched }
+        // A Windows that is starting or stopping is busy enough without questions.
+        let watched = live.with_mutex { mut l => l.watched && !l.working && (l.near || turn % 5 == 0) }
         if watched && status.vm is .Some(vm) && status.state is .Running {
             reading = try { .Some(read_guest(vm.name)?) } catch { Problem { .. } => .None }
         }
-        // Every third look is often enough for a picture nobody works in.
-        if watched && turn % 3 == 0 && status.vm is .Some(vm) && status.state is .Running {
+        // Every sixth second is often enough for a picture nobody works in.
+        if watched && (turn % 3 == 0 || turn % 5 == 0) && status.vm is .Some(vm) && status.state is .Running {
             if windows_picture(vm.name, status.looking_glass) is .Some(p) {
                 let shot = Shot.new(p.clone())
                 newest = .Some(move p)
                 live.with_mutex { mut l => l.shot = .Some(move shot) }
             }
         }
+        // The start may be inside a slow question to Windows, so the shutdown is asked for here.
+        let given_up = live.with_mutex { mut l => l.given_up }
+        if given_up && !stopping && status.state is .Running && status.vm is .Some(vm) { stopping = asked_to_stop(vm.name) }
+        if !given_up { stopping = false }
         turn += 1
         if !status.live() && newest is .Some(p) { keep(p); newest = .None }
         let at = std.sys.Clock.now().to_f64() / 1e9
@@ -69,6 +80,7 @@ fn saved_for_config() -> Option<bool> needs { std.sys.Env, std.sys.Fs, std.sys.P
 }
 
 fn Live.accept(mut l: Live, status: Status, reading: Option<Snapshot>, at: f64) {
+    let before = (l.status.uptime_seconds, l.status.processes)
     l.status = status.clone()
     match reading {
         .Some(r) => {
@@ -76,8 +88,13 @@ fn Live.accept(mut l: Live, status: Status, reading: Option<Snapshot>, at: f64) 
             l.status.processes = .Some(r.process_count.to_u64())
             l.history.record(r, at)
         }
-        // A stopped Windows starts its next session with an empty graph.
-        .None => if !status.live() { l.history = History {} }
+        .None => if status.live() {
+            l.status.uptime_seconds = before.0
+            l.status.processes = before.1
+        } else {
+            // A stopped Windows starts its next session with an empty graph.
+            l.history = History {}
+        }
     }
     l.seen += 1
 }
@@ -104,6 +121,7 @@ pub fn act(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Cha
             match move action {
                 .Look => offer = .Some(read_offer()?)
                 .Draft(choices) => draft = .Some(make_draft(choices)?)
+                .Launch => launch(live)?
                 other => perform(move other)?
             }
             .None
@@ -121,6 +139,8 @@ pub fn act(live: view std.sync.Shared<std.sync.Mutex<Live>>, asked: std.sync.Cha
             if offer is .Some(_) { l.offer = offer.clone() }
             if draft is .Some(_) { l.draft = draft.clone() }
             l.working = false
+            l.stage = .None
+            l.given_up = false
             l.seen += 1
         }
     }
@@ -133,7 +153,6 @@ pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     let .Some(c) = Config.find()? else { fail problem("Windows is not configured") }
     let profile = boot_profile(c.gpu)
     match move action {
-        .Launch => launch(c, profile)?
         .Open => show_windows(c, profile)?
         .Stop => stop_windows(c.vm.name)?
         .ForceStop => force_stop_windows(c.vm.name)?
@@ -144,26 +163,48 @@ pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
         .AddPanel => { let _ = add_panel()? }
         .StartFirstBoot => start_first_boot(c)?
         .FinishFirstBoot => { let _ = finish_first_boot(c)? }
-        .Look | .Draft(_) | .Apply(_) | .Ask(_) | .Appear(_) => {}
+        .Launch | .Look | .Draft(_) | .Apply(_) | .Ask(_) | .Appear(_) => {}
         .Restart(profile) => restart_into(c, profile)?
     }
 }
 
-/// Starts Windows, waits for it and opens it.
-fn launch(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+/// Starts Windows, waits for it and opens it. Cancelling shuts it down again.
+pub fn launch(live: view std.sync.Shared<std.sync.Mutex<Live>>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let .Some(c) = Config.find()? else { fail problem("Windows is not configured") }
+    let done = try start_and_show(live, c, boot_profile(c.gpu))
+    if given_up(live) { stop_windows(c.vm.name)?; return }
+    if done is .Err(e) { fail e }
+    notify(.Normal, "Windows is running. Closing the viewer will not stop it.")
+}
+
+fn given_up(live: view std.sync.Shared<std.sync.Mutex<Live>>) -> bool { live.with_mutex { mut l => l.given_up } }
+
+/// Says how far the start has come; false once it was cancelled.
+fn reach(live: view std.sync.Shared<std.sync.Mutex<Live>>, stage: str) -> bool {
+    live.with_mutex { mut l =>
+        l.stage = .Some(stage.clone())
+        l.seen += 1
+        !l.given_up
+    }
+}
+
+fn start_and_show(live: view std.sync.Shared<std.sync.Mutex<Live>>, c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    if !reach(live, "Starting") { return }
     // Without a viewer the card would leave Linux and there would be nothing to see.
     if profile == .Some(.Gpu) { let _ = viewer_program()? } else { require("virt-viewer")? }
     start_windows(c, profile)?
-    wait_for_agent(c.vm.name) catch {
+    if !reach(live, "Waiting for Windows") { return }
+    wait_for_agent(c.vm.name, || given_up(live)) catch {
         e => {
             // A boot that never reaches the agent still needs a screen to diagnose it.
-            if profile != .Some(.Gpu) { open_console(c.vm.name) catch { Problem { .. } => fail e } }
+            if profile != .Some(.Gpu) && !given_up(live) { open_console(c.vm.name) catch { Problem { .. } => fail e } }
             fail e
         }
     }
+    if !reach(live, "Signing in") { return }
     sign_in_after_start(c)
+    if !reach(live, "Opening") { return }
     show_windows(c, profile)?
-    notify(.Normal, "Windows is running. Closing the viewer will not stop it.")
 }
 
 /// A sign-in that fails leaves Windows running at its sign-in screen.
@@ -208,7 +249,7 @@ test "a stopped Windows clears the graph, a missed reading keeps it" {
     l.accept(on, .Some(Snapshot { cpu_percent: 12.5, memory_total_bytes: 8.0, memory_used_bytes: 2.0, uptime_seconds: 60.0, booted_at: "now", network_received_bytes: .None, process_count: 1.0 }), 1.0)
     l.accept(on, .None, 3.0)
     assert l.history.samples.len() == 1
-    assert l.status.uptime_seconds is .None
+    assert l.status.uptime_seconds == .Some(60)
     l.accept(Status { state: .Stopped }, .None, 5.0)
     assert l.history.samples.len() == 0
 }
