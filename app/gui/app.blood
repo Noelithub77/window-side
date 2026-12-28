@@ -15,6 +15,8 @@ pub enum Msg {
     Go(Page)
     Pick(Vital)
     Open(Sheet)
+    Step(bool)
+    Press(Word)
     Tick
     Launch, Console, Stop, ForceStop
     Owner(ws.BootProfile)
@@ -27,6 +29,7 @@ pub struct App {
     page: Page = .Overview
     vital: Vital = .Cpu
     sheet: Sheet = .None
+    pause: Pause = Pause {}
     busy: Option<str> = .None
     pending: Option<Msg> = .None
     step: u64 = 48
@@ -58,6 +61,7 @@ pub fn App.accept(mut s: App, live: ws.Live) {
     s.problem = live.problem.clone()
     s.waiting = false
     if !live.working { s.busy = .None }
+    if !s.status.live() { s.sheet = .None }
 }
 
 pub fn App.latest(s: App) -> ws.Sample {
@@ -82,7 +86,12 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Go(page) => { s.page = page; s.sheet = .None }
         .Pick(vital) => s.vital = vital
-        .Open(sheet) => s.sheet = if s.sheet == sheet { .None } else { sheet }
+        .Open(sheet) => {
+            s.sheet = if s.sheet == sheet { .None } else { sheet }
+            s.pause = Pause {}
+        }
+        .Step(forward) => s.pause.step(forward)
+        .Press(word) => if s.pause.press(word) is .Some(next) { cmds.send(next) }
         .Tick => {
             if !s.fixture || !s.status.live() { return }
             s.step += 1
