@@ -18,8 +18,11 @@ $sample = & {
       [pscustomobject]@{TotalVisibleMemorySize=8192;FreePhysicalMemory=4096;LastBootUpTime=(Get-Date).AddMinutes(-10);NumberOfProcesses=100}
     } else { [pscustomobject]@{PercentProcessorTime=25} }
   }
-  & ([scriptblock]::Create($collector)) | ConvertFrom-Json
+  & ([scriptblock]::Create($collector))
 }
+# Windows PowerShell turns "no output" into {}, which the app refuses as a number.
+if ($sample -match ':\{\}') { throw "A missing reading became an empty object: $sample" }
+$sample = $sample | ConvertFrom-Json
 if ($sample.cpuPercent -ne 25 -or $sample.memoryUsedBytes -ne 4194304 -or $null -ne $sample.networkReceivedBytes) {
   throw 'Unavailable optional queries discarded or fabricated metrics'
 }

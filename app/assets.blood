@@ -7,7 +7,10 @@ $ErrorActionPreference = 'Stop'
 # All in this one process: starting another PowerShell costs Windows more than any of these readings.
 function Read-OptionalMetric {
   param([scriptblock]$Query)
-  try { & $Query } catch { $null }
+  # Windows PowerShell writes "no output" as {} in JSON, so nothing has to become a real null.
+  $value = try { & $Query } catch { $null }
+  if ($null -eq $value) { return $null }
+  $value
 }
 $o = Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 2
 $p = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -OperationTimeoutSec 2
@@ -23,8 +26,9 @@ $n = Read-OptionalMetric {
   }
 }
 # Like Task Manager: the busiest engine type, summed over processes. Only asked when Windows has the card.
-$load = if ($Gpu) {
-  Read-OptionalMetric {
+$load = $null
+if ($Gpu) {
+  $load = Read-OptionalMetric {
     $engines = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 2)
     if ($engines.Count -gt 0) {
       $busiest = ($engines | Group-Object { ($_.Name -split 'engtype_')[-1] } |
