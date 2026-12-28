@@ -205,18 +205,20 @@ fn start_and_show(live: view std.sync.Shared<std.sync.Mutex<Live>>, c: Config, p
     // Without a viewer the card would leave Linux and there would be nothing to see.
     if profile == .Some(.Gpu) { let _ = viewer_program()? } else { require("virt-viewer")? }
     start_windows(c, profile)?
+    // Without it the boot is only unseen, and the viewer is opened again at the end.
+    if !given_up(live) { let _ = try show_boot(c, profile) }
     if !reach(live, "Waiting for Windows") { return }
     wait_for_agent(c.vm.name, || given_up(live)) catch {
         e => {
             // A boot that never reaches the agent still needs a screen to diagnose it.
-            if profile != .Some(.Gpu) && !given_up(live) { open_console(c.vm.name) catch { Problem { .. } => fail e } }
+            if !given_up(live) { show_boot(c, profile) catch { Problem { .. } => fail e } }
             fail e
         }
     }
     if !reach(live, "Signing in") { return }
     sign_in_after_start(c)
     if !reach(live, "Opening") { return }
-    show_windows(c, profile)?
+    finish_boot(c, profile)?
 }
 
 /// Stops everything at once from its own task, since the action it interrupts may be waiting on Windows.

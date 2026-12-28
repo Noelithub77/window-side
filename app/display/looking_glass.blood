@@ -19,11 +19,13 @@ pub fn grant_viewer_access() needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
     }
 }
 
-const VIEWER_OPTIONS: [str; 8] = [
+const VIEWER_OPTIONS: [str; 9] = [
     "win:appId=window-side-viewer",
     // Full screen hands Windows the panel's native resolution; it follows the window size.
     "win:fullScreen=yes", "input:escapeKey=KEY_SCROLLLOCK", "input:overlayKey=KEY_INSERT",
-    "input:ctrlAltCapture=yes", "win:softOverlay=yes", "win:uiFont=DejaVu Sans", "win:uiSize=16"
+    "input:ctrlAltCapture=yes", "win:softOverlay=yes",
+    // It opens before Windows does, and a minute of waiting is no reason for a message.
+    "win:disableWaitingMessage=yes", "win:uiFont=DejaVu Sans", "win:uiSize=16"
 ]
 
 fn viewer() -> Target { Target { program: "window-side-viewer", classes: ["window-side-viewer"] } }
@@ -43,12 +45,13 @@ pub fn viewer_program() -> str needs { std.sys.Fs, std.sys.Process } fails { Pro
 
 fn missing_viewer(client: str) -> Problem { Problem { text: "Window Side's viewer is missing at $client. Reinstall Window Side to restore it." } }
 
-/// The viewer carries picture, input and clipboard itself; SPICE only adds sound.
+/// Once Windows shows itself, the viewer carries picture, input and clipboard, and SPICE only sound.
+/// Until then SPICE shows the VM's plain screen and types on it.
 fn viewer_options(profile: Option<BootProfile>, spice: bool) -> Vec<str> {
     let all: Vec<str> = []
     for o in VIEWER_OPTIONS { all.push(o.clone()) }
     if spice {
-        for o in ["spice:host=$SPICE_SOCKET", "spice:port=0", "spice:input=no", "spice:clipboard=no", "spice:usbAudio=no"] { all.push(o.clone()) }
+        for o in ["spice:host=$SPICE_SOCKET", "spice:port=0", "spice:input=yes", "spice:clipboard=no", "spice:usbAudio=no"] { all.push(o.clone()) }
     } else { all.push("spice:enable=no") }
     // Frames drawn by the processor gain nothing from multisampling, which costs built-in graphics the most.
     if profile != .Some(.Gpu) { all.push("egl:multisample=no") }
@@ -61,13 +64,17 @@ fn usable(path: str) -> bool needs { std.sys.Process } {
 
 pub fn open_looking_glass(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
     if !is_on(c.vm.name) { fail problem("Start Windows before opening Looking Glass.") }
-    let client = viewer_program()?
     if raise(viewer()) { return }
     close(viewer())
+    start_viewer(profile)?
+    match_scale(c.vm.name)
+}
+
+fn start_viewer(profile: Option<BootProfile>) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let client = viewer_program()?
     let args: Vec<str> = ["--user", "--collect", "--quiet", "--service-type=exec", client, "-f", SHARED_MEMORY]
     for o in viewer_options(profile, usable(SPICE_SOCKET)) { args.push(o.clone()) }
     let _ = text("systemd-run", args) catch { e => fail e.because("Window Side's viewer could not start") }
-    match_scale(c.vm.name)
 }
 
 /// Gives Windows the host's text size. Windows stores scale relative to the resolution, so this
@@ -97,12 +104,42 @@ pub fn last_shown_in_looking_glass() -> bool needs { std.sys.Env, std.sys.Fs } {
     (std.sys.Fs.read_text("${state_dir()}/display") ?? "") == "looking-glass"
 }
 
-/// Opens Windows in the best viewer this session allows.
-pub fn show_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
-    // The app, the tray and the panel can all ask at once. Whoever comes second finds the viewer open.
+/// The app, the tray and the panel can all ask at once. Whoever comes second finds the viewer open.
+fn viewer_lock() -> std.sys.Fs.Lock needs { std.sys.Env, std.sys.Fs } fails { Problem } {
     let state = state_dir()
     std.sys.Fs.make_dir_all(state) catch { e => fail io_problem("Could not create $state", e) }
-    let lock = std.sys.Fs.lock_path("$state/viewer.lock") catch { e => fail io_problem("Could not lock the viewer", e) }
+    std.sys.Fs.lock_path("$state/viewer.lock") catch { e => fail io_problem("Could not lock the viewer", e) }
+}
+
+fn is_open(t: Target) -> bool needs { std.sys.Fs } { processes(t).len() > 0 }
+
+/// Opens a viewer right after power-on, so the whole boot can be watched. Looking Glass shows the VM's plain
+/// screen and changes over by itself; the console stands in where Looking Glass did not work last time.
+pub fn show_boot(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let lock = viewer_lock()?
+    defer lock.release()
+    if is_open(viewer()) || is_open(console_window(c.vm.name)) { return }
+    let expected = profile == .Some(.Gpu) || last_shown_in_looking_glass()
+    if expected && usable(SHARED_MEMORY) && usable(SPICE_SOCKET) { start_viewer(profile)? } else { open_console(c.vm.name)? }
+}
+
+/// Moves a started Windows onto its best display. A viewer that is already open stays where it is.
+pub fn finish_boot(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let lock = viewer_lock()?
+    defer lock.release()
+    let console = console_window(c.vm.name)
+    if profile != .Some(.Gpu) && !prepare_display(c.vm.name) {
+        close(viewer())
+        if !is_open(console) { open_console(c.vm.name)? }
+        return
+    }
+    close(console)
+    if is_open(viewer()) { match_scale(c.vm.name) } else { open_looking_glass(c, profile)? }
+}
+
+/// Opens Windows in the best viewer this session allows.
+pub fn show_windows(c: Config, profile: Option<BootProfile>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Problem } {
+    let lock = viewer_lock()?
     defer lock.release()
     if profile == .Some(.Gpu) { open_looking_glass(c, profile)?; return }
     if raise(viewer()) { return }

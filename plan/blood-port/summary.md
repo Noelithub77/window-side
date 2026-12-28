@@ -40,6 +40,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 - `app/vm/memory.blood` decides how much memory Windows gets: at the start what fits (4 GB up to the setting, leaving Linux 2 GB), then less when Linux has under 2 GB left and more when it has plenty. It only moves on a fresh reading, so never below what Windows uses. With the graphics card passed through it cannot move.
 - Force stop has its own task, so it works while a start or shutdown is waiting.
 - Black and nearly empty screens are never kept as the last picture.
+- The viewer opens right after power-on (`show_boot`). It shows the VM's plain screen over SPICE and changes to Looking Glass by itself once Windows' display is up (`finish_boot`). The console stands in where Looking Glass did not work last time. Checked with a firmware-only VM; the change-over during a real Windows start has not been seen yet.
 - A start says how far it is and can be cancelled, which asks Windows to shut down cleanly. One lock lets the app, tray and panel open Windows one at a time.
 - Each reading starts one PowerShell inside Windows. The app and the panel share it (`shared_reading`), and take it at most every ten seconds while another window is in use.
 - Nobody asks for readings while Windows starts: every start holds `start.lock` until Windows is shown, and `ws metrics` then says `"starting":true`.
