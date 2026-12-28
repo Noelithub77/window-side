@@ -94,5 +94,5 @@ test "keys follow the US layout" {
 
 test "a password is typed whole or not at all" {
     assert typing_script("vm", "Ab")? == "send-key vm --codeset linux KEY_LEFTSHIFT KEY_A\nsend-key vm --codeset linux KEY_B\nsend-key vm --codeset linux KEY_ENTER\n"
-    assert (try { let _ = typing_script("vm", "pässword")?; true } catch { _ => false }) == false
+    assert (try typing_script("vm", "pässword")) is .Err(_)
 }

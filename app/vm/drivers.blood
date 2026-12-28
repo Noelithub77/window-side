@@ -57,7 +57,7 @@ pub fn attach_drivers(domain: str) needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     std.sys.Fs.rename("$iso.new", iso) catch { e => fail io_problem("Could not keep the driver CD", e) }
     let _ = std.sys.Fs.copy_file(iso, shared) catch { e => fail io_problem("Could not copy the driver CD", e) }
     // Frees a USB slot on older definitions; newer ones have nothing to detach.
-    let _ = virsh(["detach-device-alias", domain.clone(), "redir1", "--live"]) catch { Problem { .. } => "" }
+    let _ = try virsh(["detach-device-alias", domain.clone(), "redir1", "--live"])
     let _ = virsh(["attach-disk", domain.clone(), shared, "sdb", "--targetbus", "sata", "--type", "cdrom", "--mode", "readonly", "--sourcetype", "file", "--live"]) catch { e => fail e.because("Could not attach the Windows driver CD.") }
     notify(.Normal, "Driver CD attached. Run virtio-win-guest-tools.exe inside Windows.")
 }

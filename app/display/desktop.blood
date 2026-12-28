@@ -23,7 +23,8 @@ fn processes(t: Target) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     let all = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => return found }
     for entry in all {
-        let _ = std.num.parse_u64(entry.name) catch { _ => continue }
+        let process: Option<u64> = try std.num.parse_u64(entry.name)
+        if process is .None { continue }
         let exe = std.sys.Fs.read_link("/proc/${entry.name}/exe") catch { std.sys.IoError { .. } => continue }
         // The viewer rewrites its title with its connection state, so the program file decides.
         if !exe.replace(" (deleted)", "").ends_with("/${t.program}") { continue }

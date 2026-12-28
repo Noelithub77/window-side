@@ -79,7 +79,7 @@ fn inspect_gpu(address: str, all: Vec<str>, iommu: bool) -> FoundGpu needs { std
     FoundGpu { address: address.clone(), name: device_id(address), ids, audio_address, driver: pci_driver(address), blocker }
 }
 
-fn fake_device(address: str, class: str, vendor: str, product: str, group: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn fake_device(address: str, class: str, vendor: str, product: str, group: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let at = pci_device(address)
     std.sys.Fs.make_dir_all("$at/iommu_group/devices")?
     std.sys.write_text("$at/class", "$class\n")?

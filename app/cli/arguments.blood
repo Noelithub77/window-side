@@ -108,7 +108,7 @@ fn check_words(asked: Asked, page: str) -> Reading {
     .Run(asked.clone())
 }
 
-fn ran(args: [str]) -> Option<Asked> {
+priv fn ran(args: [str]) -> Option<Asked> {
     let list: Vec<str> = []
     for a in args { list.push(a.clone()) }
     match read_arguments(list) { .Run(asked) => .Some(asked.clone()), _ => .None }

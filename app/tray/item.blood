@@ -116,13 +116,13 @@ fn Tray.clicked(t: Tray, mut args: Reader) -> Option<Wish> {
     .None
 }
 
-fn asked_of(t: Tray, path: str, member: str, body: Vec<Value>) -> Option<Wish> {
+priv fn asked_of(t: Tray, path: str, member: str, body: Vec<Value>) -> Option<Wish> {
     let .Some((h, r)) = read_message(message(Head { kind: .Call, path: path.clone(), interface: "x.y", member: member.clone() }, 1, body)) else { return .None }
     let .Some((_, wish)) = t.answer(h, mut r) else { return .None }
     wish
 }
 
-fn click(id: i32) -> Vec<Value> { [.Int(id), .Text("clicked"), any(.Int(0)), .Count(0)] }
+priv fn click(id: i32) -> Vec<Value> { [.Int(id), .Text("clicked"), any(.Int(0)), .Count(0)] }
 
 test "a click does what its line says, and a disabled line does nothing" {
     let off = Tray { state: .Stopped, configured: true }

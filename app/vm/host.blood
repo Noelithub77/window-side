@@ -2,7 +2,8 @@
 namespace ws
 
 pub fn boot_profile(gpu: Option<GpuConfig>) -> Option<BootProfile> needs { std.sys.Fs } {
-    let line = std.sys.Fs.read_text("/proc/cmdline") catch { _ => return .None }
+    let read: Option<str> = try std.sys.Fs.read_text("/proc/cmdline")
+    let line = read?
     profile_from(line, gpu)
 }
 

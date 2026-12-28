@@ -53,11 +53,11 @@ fn is_guid(s: str) -> bool {
     true
 }
 
-fn sample_plan() -> RootPlan {
+priv fn sample_plan() -> RootPlan {
     RootPlan { user: "noel", distro: .Some(.Arch), packages: ["libvirt"], groups: ["libvirt"], files: [plain(TMPFILES_CONF, "")], virtual_disk: .None, gpu_kernel: .Some("linux-omarchy"), boot_profile: .None }
 }
 
-fn refused(p: RootPlan) -> bool { try { p.validate()?; false } catch { Problem { .. } => true } }
+priv fn refused(p: RootPlan) -> bool { try { p.validate()?; false } catch { Problem { .. } => true } }
 
 test "the root side refuses files, packages, groups and names setup never asks for" {
     let good = sample_plan()

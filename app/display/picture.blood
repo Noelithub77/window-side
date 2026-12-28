@@ -1,0 +1,119 @@
+/// The picture of Windows, dissolved into the glass by its own alpha.
+namespace ws
+
+/// Raw RGBA behind an eight-byte header of width and height, as the app saves it.
+pub struct Picture { w: u64, h: u64, rgba: Vec<u8> }
+
+/// Reads a saved picture; `.None` when the header and the pixels disagree.
+pub fn Picture.decode(data: [u8]) -> Option<Picture> {
+    if data.len < 8 { return .None }
+    let w = u32_at(data, 0).to_u64()
+    let h = u32_at(data, 4).to_u64()
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || data.len != w * h * 4 + 8 { return .None }
+    let rgba = Vec.with_capacity<u8>(data.len - 8)
+    for i in 8..data.len { rgba.push(data[i]) }
+    .Some(Picture { w, h, rgba: move rgba })
+}
+
+fn u32_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | b[at + 1].to_u32() << 8 | b[at + 2].to_u32() << 16 | b[at + 3].to_u32() << 24
+}
+
+/// Fades the rows between `from` and `to` (shares of the height) along a smooth ease.
+pub fn Picture.melt(mut p: Picture, from: f32, to: f32) {
+    for y in 0..p.h {
+        let t = ui.clamp01(((y.to_f32() + 0.5) / p.h.to_f32() - from) / (to - from))
+        let keep = 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+        let alpha = (keep * 255.0 + 0.5).to_u8()
+        let at = y * p.w * 4 + 3
+        for _ in 0..p.w { p.rgba[at] = alpha; at += 4 }
+    }
+}
+
+/// The average of every `cell` by `cell` square, for pictures larger than anyone will see them.
+pub fn Picture.smaller(p: Picture, cell: u64) -> Picture {
+    let w = std.num.max<u64>(1, p.w / cell)
+    let h = std.num.max<u64>(1, p.h / cell)
+    let rgba = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h { for x in 0..w {
+        let sum: [u64; 3] = [0; 3]
+        for dy in 0..cell { for dx in 0..cell {
+            let at = (std.num.min<u64>(y * cell + dy, p.h - 1) * p.w + std.num.min<u64>(x * cell + dx, p.w - 1)) * 4
+            for c in 0..3u64 { sum[c] += p.rgba[at + c].to_u64() }
+        } }
+        for c in 0..3u64 { rgba.push((sum[c] / (cell * cell)).to_u8()) }
+        rgba.push(255u8)
+    } }
+    Picture { w, h, rgba: move rgba }
+}
+
+/// A small, soft, darker copy: stretched back to full size it reads as the picture out of focus.
+fn Picture.asleep(p: Picture) -> Picture {
+    let out = p.smaller(std.num.max<u64>(1, p.w / ASLEEP_W))
+    let at: u64 = 0
+    while at < out.rgba.len() {
+        let grey = (out.rgba[at].to_u64() * 3 + out.rgba[at + 1].to_u64() * 6 + out.rgba[at + 2].to_u64()) / 10
+        for c in 0..3u64 { out.rgba[at + c] = ((out.rgba[at + c].to_u64() * 6 + grey * 4) * 62 / 1000).to_u8() }
+        at += 4
+    }
+    for _ in 0..3u64 { out.soften() }
+    out
+}
+
+/// The two pictures the overview draws, already dissolving at the bottom.
+pub struct Shot { sharp: Option<Picture>, soft: Picture }
+
+pub fn Shot.new(move p: Picture) -> Shot {
+    let soft = p.asleep()
+    soft.melt(0.40, 0.98)
+    p.melt(0.20, 0.76)
+    Shot { sharp: .Some(move p), soft: move soft }
+}
+
+/// The last session is only ever shown out of focus.
+pub fn Shot.asleep(p: Picture) -> Shot { Shot { sharp: .None, ..Shot.new(p.clone()) } }
+
+fn last_session() -> str needs { std.sys.Env } { "${state_dir()}/last-session.rgba" }
+
+/// Keeps a small copy of the desktop for the next time Windows is off.
+pub fn Picture.remember(p: Picture) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let small = p.smaller(std.num.max<u64>(1, p.w / (ASLEEP_W * 2)))
+    let data = std.bytes.Bytes.with_capacity(small.rgba.len() + 8)
+    data.push_u32_le(small.w.to_u32())
+    data.push_u32_le(small.h.to_u32())
+    data.push_bytes(small.rgba)
+    std.sys.Fs.make_dir_all(state_dir())?
+    // It shows someone's desktop, so only they may read it. A half-written one is refused by its size.
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(last_session()), .Truncate, 0o600)?
+    defer let_go(move fd)
+    std.sys.Fs.write_all(fd, data.view_of())?
+}
+
+pub fn recall_picture() -> Option<Picture> needs { std.sys.Env, std.sys.Fs } {
+    let data: Option<std.Vec<u8>> = try std.sys.Fs.read(last_session())
+    Picture.decode(data?)
+}
+
+const ASLEEP_W: u64 = 160
+
+/// One three-by-three average over the colours.
+fn Picture.soften(mut p: Picture) {
+    let from = p.rgba.clone()
+    for y in 0..p.h { for x in 0..p.w { for c in 0..3u64 {
+        let sum: u64 = 0
+        for dy in 0..3u64 { for dx in 0..3u64 {
+            let sy = std.num.min<u64>((y + dy).saturating_sub(1), p.h - 1)
+            let sx = std.num.min<u64>((x + dx).saturating_sub(1), p.w - 1)
+            sum += from[(sy * p.w + sx) * 4 + c].to_u64()
+        } }
+        p.rgba[(y * p.w + x) * 4 + c] = (sum / 9).to_u8()
+    } } }
+}
+
+test "a picture whose size disagrees with its header is refused" {
+    let good: [u8; 12] = [1, 0, 0, 0, 1, 0, 0, 0, 9, 9, 9, 255]
+    assert Picture.decode(good) is .Some(_)
+    assert Picture.decode(good[0..11]) is .None
+    let huge: [u8; 8] = [255, 255, 255, 255, 1, 0, 0, 0]
+    assert Picture.decode(huge) is .None
+}

@@ -83,9 +83,9 @@ pub fn boot_files(b: RunningBoot, gpu_cmdline: str, iommu_flag: str, current_mod
 const GPU_ARGUMENTS: str = "root=UUID=test rw quiet intel_iommu=on iommu=pt vfio-pci.ids=10de:1234 rd.driver.pre=vfio-pci"
 const FEDORA_ENTRY: str = "title Fedora Linux\nversion 6.14.1\nlinux /vmlinuz-6.14.1\ninitrd /microcode.img\ninitrd /initramfs-6.14.1.img\noptions root=UUID=x rhgb quiet\nid fedora\n"
 
-fn fedora() -> RunningBoot { RunningBoot { loader: .Grub, initramfs: .Dracut, kernel: "6.14.1", source: "/boot/loader/entries/linux.conf", entry: "linux.conf", contents: FEDORA_ENTRY } }
+priv fn fedora() -> RunningBoot { RunningBoot { loader: .Grub, initramfs: .Dracut, kernel: "6.14.1", source: "/boot/loader/entries/linux.conf", entry: "linux.conf", contents: FEDORA_ENTRY } }
 
-fn named(files: Vec<SystemFile>, path: str) -> str {
+priv fn named(files: Vec<SystemFile>, path: str) -> str {
     for f in files { if f.path == path { return f.contents.clone() } }
     ""
 }

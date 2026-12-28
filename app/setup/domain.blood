@@ -60,7 +60,7 @@ pub fn between(text: str, start: str, end: str) -> Option<str> {
     if rest.len() < 2 { .None } else { .Some(rest[0].trim().clone()) }
 }
 
-fn sample_machine() -> Machine {
+priv fn sample_machine() -> Machine {
     Machine {
         name: "window-side", uuid: "abc", mac: "52:54:00:00:00:01", memory_mib: 16384, vcpus: 8, threads_per_core: 2
         vcpu_pins: [4, 5, 6, 7, 8, 9, 10, 11], emulator_pins: [15, 12, 13, 14], disk: "/dev/mapper/window-side", serial: .Some("CT1000"), virtio: true

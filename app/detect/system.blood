@@ -34,7 +34,8 @@ fn cpu_list(list: str) -> Vec<u64> {
     let out: Vec<u64> = []
     for part in list.trim().split(",") {
         let ends = part.split("-")
-        let first = std.num.parse_u64(ends[0]) catch { _ => continue }
+        let start: Option<u64> = try std.num.parse_u64(ends[0])
+        let .Some(first) = start else { continue }
         let last = if ends.len() > 1 { std.num.parse_u64(ends[1]) ?? 0 } else { first }
         // Nothing has more than a few thousand processors; a wrong number must not fill memory.
         for i in first..std.num.min<u64>(last + 1, 8192) { out.push(i) }

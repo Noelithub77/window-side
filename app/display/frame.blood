@@ -1,0 +1,140 @@
+/// The newest picture of the running Windows, read without disturbing its viewer.
+namespace ws
+
+/// Wide enough for the window; the rest of a large desktop would only cost memory.
+const PICTURE_W: u64 = 1280
+
+/// How many pixels across become one.
+fn cell_for(w: u64) -> u64 { (w + PICTURE_W - 1) / PICTURE_W }
+
+pub fn windows_picture(domain: str, looking_glass: bool) -> Option<Picture> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if looking_glass { try { newest_frame()? } catch { std.sys.IoError { .. } => .None } } else { screenshot(domain) }
+}
+
+/// What libvirt sees on the virtual display.
+fn screenshot(domain: str) -> Option<Picture> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let path = "${runtime_dir()}/window-side-screen.png"
+    let taken: Option<str> = try virsh(["screenshot", domain.clone(), "--file", path.clone()])
+    let _ = taken?
+    let data: Option<std.Vec<u8>> = try std.sys.Fs.read(path)
+    let _: Option<()> = try std.sys.Fs.remove(path)
+    let drawn: Option<image.Image> = try image.decode(data?, image.Caps.default())
+    let found = move drawn?
+    let whole = Picture { w: found.w.to_u64(), h: found.h.to_u64(), rgba: move found.pixels }
+    let cell = cell_for(whole.w)
+    .Some(if cell > 1 { whole.smaller(cell) } else { move whole })
+}
+
+// Where Looking Glass keeps things in its shared memory: `LGMPHeader` and `LGMPHeaderQueue` in
+// `lgmp/src/headers.h`, `KVMFRFrame` in `LGProtocol/KVMFR.h`. A new viewer may move them, so both
+// version numbers are checked.
+const LGMP_MAGIC: u32 = 0x504d474c
+const LGMP_VERSION: u32 = 12
+const HEADER_SIZE: u64 = 9728
+const MAGIC_AT: u64 = 9664
+const QUEUES_AT: u64 = 64
+const QUEUE_SIZE: u64 = 1600
+const FRAME_QUEUE: u32 = 2
+
+/// Where one frame's pixels are, and how they are laid out.
+struct Frame { w: u64, h: u64, pitch: u64, at: u64, size: u64, red: u64, blue: u64, wide: bool }
+
+/// Reads the frame Windows drew last. It may be half replaced while it is read, which a picture this soft hides.
+fn newest_frame() -> Option<Picture> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(SHARED_MEMORY, .Read)?
+    defer let_go(move fd)
+    let found = find_frame(fd)?
+    let .Some(f) = found else { return .None }
+    let cell = cell_for(f.w)
+    let w = f.w / cell
+    let h = f.h / cell
+    let rgba = Vec.with_capacity<u8>(w * h * 4)
+    let rows = std.bytes.Bytes.with_capacity(f.pitch * cell)
+    for y in 0..h {
+        rows.clear()
+        if std.sys.Fs.read_at(fd, f.at + y * cell * f.pitch, f.pitch * cell, mut rows)? != f.pitch * cell { return .None }
+        let from = rows.view_of()
+        for x in 0..w {
+            let (r, g, b): (u64, u64, u64) = (0, 0, 0)
+            for dy in 0..cell { for dx in 0..cell {
+                let at = dy * f.pitch + (x * cell + dx) * f.size
+                if f.wide {
+                    // Ten bits a colour, of which a screen this small needs eight.
+                    let all = u32_at(from, at)
+                    r += (all >> 2 & 255).to_u64(); g += (all >> 12 & 255).to_u64(); b += (all >> 22 & 255).to_u64()
+                } else { r += from[at + f.red].to_u64(); g += from[at + 1].to_u64(); b += from[at + f.blue].to_u64() }
+            } }
+            let n = cell * cell
+            rgba.push((r / n).to_u8()); rgba.push((g / n).to_u8()); rgba.push((b / n).to_u8()); rgba.push(255u8)
+        }
+    }
+    .Some(Picture { w, h, rgba: move rgba })
+}
+
+fn find_frame(fd: std.os.Fd) -> Option<Frame> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(head) = part(fd, 0, HEADER_SIZE)? else { return .None }
+    let h = head.view_of()
+    if u32_at(h, MAGIC_AT) != LGMP_MAGIC || u32_at(h, MAGIC_AT + 4) != LGMP_VERSION { return .None }
+    for q in 0..std.num.min<u64>(u32_at(h, MAGIC_AT + 12).to_u64(), 6) {
+        let queue = QUEUES_AT + q * QUEUE_SIZE
+        if u32_at(h, queue + 296) != FRAME_QUEUE { continue }
+        let count = u32_at(h, queue + 300).to_u64()
+        if count == 0 { return .None }
+        // The position is where the next message goes, so the newest one is before it.
+        let last = (u32_at(h, queue).to_u64() + count - 1) % count
+        let .Some(message) = part(fd, u32_at(h, queue + 304).to_u64() + last * 32, 32)? else { return .None }
+        let start = u32_at(message.view_of(), 12).to_u64()
+        if start < HEADER_SIZE { return .None }
+        let .Some(frame) = part(fd, start, 64)? else { return .None }
+        return read_layout(frame.view_of(), start)
+    }
+    .None
+}
+
+fn read_layout(f: [u8], start: u64) -> Option<Frame> {
+    let w = u32_at(f, 28).to_u64()
+    let h = u32_at(f, 32).to_u64()
+    let pitch = u32_at(f, 44).to_u64()
+    let (size, red, blue, wide): (u64, u64, u64, bool) = match u32_at(f, 8) {
+        1 => (4, 2, 0, false)
+        2 => (4, 0, 2, false)
+        3 => (4, 0, 0, true)
+        5 => (3, 2, 0, false)
+        6 => (3, 0, 2, false)
+        // HDR frames hold light, not colours a picture could use as they are.
+        _ => return .None
+    }
+    // Rotated screens and nonsense sizes are left alone.
+    if w == 0 || h == 0 || w > 16384 || h > 16384 || pitch < w * size || pitch > 16384 * 8 || u32_at(f, 36) != 0 { return .None }
+    // Four bytes of write position sit before the pixels.
+    .Some(Frame { w, h, pitch, at: start + u32_at(f, 48).to_u64() + 4, size, red, blue, wide })
+}
+
+/// Closing a file that was only read cannot lose anything.
+fn let_go(move fd: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => return } }
+
+fn part(fd: std.os.Fd, at: u64, len: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let into = std.bytes.Bytes.with_capacity(len)
+    if std.sys.Fs.read_at(fd, at, len, mut into)? == len { .Some(move into) } else { .None }
+}
+
+test "the newest Looking Glass frame is found, and another protocol is left alone" {
+    provide { std.sys.MemFs() } {
+        let memory = std.bytes.Bytes.zeroed(20_000)
+        memory.put_u32_le(9664, LGMP_MAGIC); memory.put_u32_le(9668, 12); memory.put_u32_le(9676, 2)
+        // The second queue holds frames: two messages at 10000, and the next goes into the first place.
+        memory.put_u32_le(1664 + 296, 2); memory.put_u32_le(1664 + 300, 2); memory.put_u32_le(1664 + 304, 10_000)
+        memory.put_u32_le(10_000 + 32 + 12, 11_000)
+        // A two by one frame of BGRA, padded to sixteen bytes a row, 252 bytes after its header.
+        let fields: [(u64, u32); 5] = [(8, 1), (28, 2), (32, 1), (44, 16), (48, 252)]
+        for (at, v) in fields { memory.put_u32_le(11_000 + at, v) }
+        memory.put_u32_le(11_256, 0x00_10_20_30); memory.put_u32_le(11_260, 0x00_40_50_60)
+        std.sys.Fs.make_dir_all("/dev/shm")?
+        std.sys.Fs.write_atomic(SHARED_MEMORY, memory.view_of())?
+        let .Some(p) = newest_frame()? else { assert false; return }
+        assert p.w == 2 && p.h == 1 && p.rgba[..] == [0x10, 0x20, 0x30, 255, 0x40, 0x50, 0x60, 255]
+        memory.put_u32_le(9668, 13)
+        std.sys.Fs.write_atomic(SHARED_MEMORY, memory.view_of())?
+        assert newest_frame()? is .None
+    }
+}

@@ -85,7 +85,7 @@ pub fn prepare_display(domain: str) -> bool needs { std.sys.Env, std.sys.Fs, std
     if !ping(domain) { return false }
     let ready = usable(SHARED_MEMORY) && (try { let _ = viewer_program()?; true } catch { Problem { .. } => false })
     // The startup task only runs at boot, and Windows set up earlier holds an older copy of it.
-    let _ = install_script(domain, "display-startup.ps1", DISPLAY_STARTUP_PS1) catch { Problem { .. } => "" }
+    let _ = try install_script(domain, "display-startup.ps1", DISPLAY_STARTUP_PS1)
     let report = powershell_ok(domain, DISPLAY_STARTUP_PS1, if ready { "" } else { "-UseVirtio" }, 60) catch { Problem { .. } => return false }
     let chosen = ready && yes(std.json.Value.parse(report.trim()) ?? .Null, "lookingGlass")
     std.sys.Fs.write_atomic("${state_dir()}/display", std.bytes.of_str(if chosen { "looking-glass" } else { "console" })) catch { std.sys.IoError { .. } => return chosen }

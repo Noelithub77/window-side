@@ -73,6 +73,11 @@ pub struct App {
     /// The newest picture of Windows, kept from the last session while it is off.
     picture: ui.ImageId = ui.ImageId.none()
     asleep: ui.ImageId = ui.ImageId.none()
+    /// Its width for a height of one.
+    shape: f32 = 1.6
+    /// The pixels behind both, kept so a reopened window has them at once, and whether they are still to be sent.
+    shot: Option<ws.Shot> = .None
+    fresh: bool = false
 }
 
 pub fn App.fixture(scenario: str) -> Option<App> {
@@ -121,9 +126,18 @@ pub fn App.accept(mut s: App, mut live: ws.Live) {
     s.saved = live.saved
     s.waiting = false
     if live.offer is .Some(offer) { s.wizard.accept_offer(offer); live.offer = .None }
+    if live.shot is .Some(_) { s.shot = std.mem.take(mut live.shot); s.fresh = true }
     if live.draft is .Some(d) { s.wizard.draft = .Some(d.clone()); live.draft = .None }
     if !live.working { s.busy = .None; s.wizard.looking = false; s.settled() }
     if !s.status.live() { s.sheet = .None }
+}
+
+/// Sends the pictures of Windows to the window, reusing their places.
+pub fn App.show_shot(mut s: App, mut w: ui.Window) needs { ui.WindowHost } {
+    let .Some(shot) = s.shot else { return }
+    s.shape = shot.soft.w.to_f32() / shot.soft.h.to_f32()
+    s.asleep = w.replace_image(s.asleep, shot.soft.rgba, shot.soft.w, shot.soft.h)
+    if shot.sharp is .Some(p) { s.picture = w.replace_image(s.picture, p.rgba, p.w, p.h) }
 }
 
 /// Setup's part once the background task is done: celebrate, or go back to where a plan failed.
@@ -228,7 +242,7 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 _ => {}
             }
         }
-        .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.picture = ui.ImageId.none(); s.asleep = ui.ImageId.none() } else { cmds.quit() }
+        .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.picture = ui.ImageId.none(); s.asleep = ui.ImageId.none(); s.fresh = true } else { cmds.quit() }
         .Quit => cmds.quit()
         .BusReady => s.bus_ready = true
         .Launch => s.start("Starting", .Launch, .Launch, mut cmds)

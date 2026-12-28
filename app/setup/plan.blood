@@ -114,7 +114,7 @@ fn planned_domain(c: Config, host: HostFacts, same_disk: bool) -> str needs { st
 }
 
 fn drive_serial(device: str) -> str needs { std.sys.Process } fails { Problem } {
-    let properties = text("udevadm", ["info", "-q", "property", "-n", device.clone()]) catch { Problem { .. } => "" }
+    let properties = text("udevadm", ["info", "-q", "property", "-n", device.clone()]) ?? ""
     let .Some(serial) = line_after(properties, "ID_SERIAL=") else { fail problem("Could not read the drive serial") }
     // It lands inside quotes in a udev rule.
     if serial.contains("\"") || serial.contains("\\") { fail problem("The drive serial has characters setup cannot use") }

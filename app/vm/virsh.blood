@@ -18,7 +18,7 @@ pub fn vm_state(domain: str) -> (VmState, Option<str>) needs { std.sys.Process }
 
 /// libvirt's own word for the state, such as `shut off`, or empty when it cannot say.
 pub fn raw_state(domain: str) -> str needs { std.sys.Process } {
-    let printed = virsh(["domstate", domain.clone()]) catch { Problem { .. } => "" }
+    let printed = virsh(["domstate", domain.clone()]) ?? ""
     printed.split("\n")[0].lower()
 }
 

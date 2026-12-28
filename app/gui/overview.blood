@@ -61,15 +61,15 @@ fn state_line(s: App) -> str {
 
 /// Windows itself: the newest picture while it runs, the last session's once it is off.
 fn draw_picture(s: App, clear: f32, w: f32, mut v: ui.View<Msg>) {
-    if s.picture.is_none() { return }
-    let size = ui.Size { w, h: w / PICTURE_ASPECT }
+    if s.asleep.is_none() { return }
+    let size = ui.Size { w, h: w / s.shape }
     let lit = clear * ui.clamp01(v.spring("lit", if s.status.live() { 1.0 } else { 0.0 }, motion.DRIFT))
     if lit < 1.0 {
         let soft = v.style(ui.Style { opacity: 0.9 * (1.0 - lit) })
         v.image_styled("asleep", size, s.asleep, soft)
         v.describe_image("Windows when it was last open")
     }
-    if lit > 0.0 {
+    if lit > 0.0 && !s.picture.is_none() {
         let sharp = v.style(ui.Style { opacity: lit })
         v.image_styled("picture", size, s.picture, sharp)
         v.describe_image("Windows now")
@@ -119,8 +119,6 @@ fn draw_curve(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
         v.canvas("line", ui.Size { w, h }) { mut c, _t => curve(mut c, points[0..n], 0, n, top, w, h, false) }
     }
 }
-
-const PICTURE_ASPECT: f32 = 1.6
 
 fn draw_overview(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
     let side: f32 = 52.0

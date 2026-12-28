@@ -93,7 +93,7 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
     r.set_quit_policy(.Explicit)
     r.set_fonts(fonts(font_folder()))
     let seen: u64 = 0
-    let tried = false
+    if std.sys.Env.var("WS_PICTURE") is .Some(path) && load_picture(path) is .Some(p) { state.shot = .Some(Shot.new(move p)); state.fresh = true }
     if bus is .Some(fd) { state.bus = fd.borrow().raw_fd() }
     while r.next(mut state, shell, draw, ws.gui.update) {
         if r.open_error_count() > 0 {
@@ -131,19 +131,10 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
         state.in_tray = link.online
         // Without a bar to bring the window back, a hidden app would be stuck.
         if !state.shown && !link.online { return 0 }
-        if !state.shown { tried = false }
-        if state.shown && !tried && r.is_open(ui.app.MAIN) {
-            tried = true
-            if std.sys.Env.var("WS_PICTURE") is .Some(path) && load_picture(path) is .Some(p) {
-                let soft = p.asleep()
-                soft.melt(0.40, 0.98)
-                p.melt(0.20, 0.76)
-                let _ = r.with_window(ui.app.MAIN) { mut w =>
-                    state.picture = w.upload_image(p.rgba, p.w, p.h)
-                    state.asleep = w.upload_image(soft.rgba, soft.w, soft.h)
-                }
-                r.invalidate(ui.app.MAIN)
-            }
+        if state.shown && state.fresh && r.is_open(ui.app.MAIN) {
+            state.fresh = false
+            let _ = r.with_window(ui.app.MAIN) { mut w => state.show_shot(mut w) }
+            r.invalidate(ui.app.MAIN)
         }
     }
     0
@@ -170,12 +161,12 @@ priv fn grant(wish: Wish, mut state: ws.gui.App, live: view std.sync.Shared<std.
     false
 }
 
-priv fn load_picture(path: str) -> Option<ws.gui.Picture> needs { std.sys.Fs, std.sys.Stdio } {
+priv fn load_picture(path: str) -> Option<Picture> needs { std.sys.Fs, std.sys.Stdio } {
     let data = std.sys.Fs.read(path) catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("window-side: Could not read the saved picture at $path")
             return .None
         }
     }
-    ws.gui.Picture.decode(data)
+    Picture.decode(data)
 }

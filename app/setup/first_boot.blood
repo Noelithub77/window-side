@@ -126,5 +126,5 @@ test "missing drivers or a missing sign-in never allow finishing" {
     assert GuestReport { storage_ready: false, ..g.clone() }.stage() is .Drivers && GuestReport { network_ready: false, ..g.clone() }.stage() is .Drivers
     assert GuestReport { user: " ", ..g }.stage() is .SignIn
     // A report with parts missing is no report.
-    assert (try { let _ = std.json.decode<GuestReport>("{\"user\":\"tester\",\"storageReady\":true}")?; true } catch { _ => false }) == false
+    assert (try std.json.decode<GuestReport>("{\"user\":\"tester\",\"storageReady\":true}")) is .Err(_)
 }
