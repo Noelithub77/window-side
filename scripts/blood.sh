@@ -22,6 +22,8 @@ if ! command -v clang >/dev/null || ! pkg-config --exists "${libraries[@]}"; the
 fi
 bash "$root/scripts/blood-setup.sh" >&2
 cd "$root"
+# Blood's own packages, pinned by commit and hash in package.lock. Instant once they are cached.
+blood pkg fetch >&2
 case "$1" in
   setup) blood --version ;;
   # One after the other: check and lint share the store and refuse to overlap.

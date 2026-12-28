@@ -13,13 +13,13 @@ family="${ID:-} ${ID_LIKE:-}"
 case " $family " in
   *' arch '*|*' archlinux '*) manager=pacman; args=(-S --needed --noconfirm)
     packages=(wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 vulkan-icd-loader)
-    build=(base-devel clang curl unzip) ;;
+    build=(base-devel clang git curl unzip) ;;
   *' debian '*|*' ubuntu '*) manager=apt-get; args=(install -y)
     packages=(libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1 mesa-vulkan-drivers)
-    build=(clang pkg-config curl unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev) ;;
+    build=(clang git pkg-config curl unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev) ;;
   *' fedora '*|*' rhel '*) manager=dnf; args=(install -y)
     packages=(libwayland-client libxkbcommon libxcb harfbuzz fontconfig freetype vulkan-loader mesa-vulkan-drivers)
-    build=(clang pkgconf-pkg-config curl unzip wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel) ;;
+    build=(clang git pkgconf-pkg-config curl unzip wayland-devel libxkbcommon-devel libxcb-devel harfbuzz-devel fontconfig-devel freetype-devel) ;;
   *) echo 'Install Wayland, xkbcommon, xcb, HarfBuzz, Fontconfig, FreeType and a Vulkan driver using your package manager.' >&2; exit 1 ;;
 esac
 if [[ "$mode" == --build ]]; then packages+=("${build[@]}"); fi
