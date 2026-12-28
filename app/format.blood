@@ -1,0 +1,29 @@
+/// Human sizes and times.
+namespace ws
+
+fn tenth(value: f32) -> str {
+    let t = (value * 10.0 + 0.5).to_u64()
+    "${t / 10}.${t % 10}"
+}
+
+pub fn gib(mib: u64) -> str { "${(mib + 512) / 1024} GiB" }
+
+/// A transfer rate as a number and its unit, so each can be set in its own size.
+pub fn rate_parts(value: f32) -> (str, str) {
+    if value >= 1048576.0 { (tenth(value / 1048576.0), "MB/s") } else { ("${(value / 1024.0 + 0.5).to_u64()}", "KB/s") }
+}
+
+pub fn uptime(seconds: u64) -> str {
+    let minutes = seconds / 60
+    if minutes >= 60 { "${minutes / 60}h ${minutes % 60}m" } else { "$minutes min" }
+}
+
+test "a rate moves to megabytes at 1024 KB" {
+    assert rate_parts(1048575.0) == ("1024", "KB/s")
+    assert rate_parts(1048576.0) == ("1.0", "MB/s")
+}
+
+test "uptime gains hours only after sixty minutes" {
+    assert uptime(3599) == "59 min"
+    assert uptime(3600) == "1h 0m"
+}

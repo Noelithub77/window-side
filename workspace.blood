@@ -1,0 +1,8 @@
+Workspace {
+    members: [
+        "app", "third_party/blood-ui", "third_party/blood-ui/app", "third_party/blood-ui/authority",
+        "third_party/blood-ui/doc", "third_party/blood-ui/handoff", "third_party/blood-ui/render_plan",
+        "third_party/blood-ui/tokens",
+    ]
+    toolchain: "0.0.25"
+}

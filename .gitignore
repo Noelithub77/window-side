@@ -1,2 +1,5 @@
 /target
 /gen
+/.blood
+/dist
+/third_party/blood-ui/wgpu/lib

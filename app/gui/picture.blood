@@ -1,0 +1,79 @@
+/// The picture of Windows, dissolved into the glass by its own alpha.
+namespace ws.gui
+
+/// Raw RGBA behind an eight-byte header of width and height, as the app saves it.
+pub struct Picture { w: u64, h: u64, rgba: Vec<u8> }
+
+/// Reads a saved picture; `.None` when the header and the pixels disagree.
+pub fn Picture.decode(data: [u8]) -> Option<Picture> {
+    if data.len < 8 { return .None }
+    let w = le32(data, 0)
+    let h = le32(data, 4)
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || data.len != w * h * 4 + 8 { return .None }
+    let rgba = Vec.with_capacity<u8>(data.len - 8)
+    for i in 8..data.len { rgba.push(data[i]) }
+    .Some(Picture { w, h, rgba: move rgba })
+}
+
+fn le32(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16 | b[at + 3].to_u64() << 24
+}
+
+/// Fades the rows between `from` and `to` (shares of the height) along a smooth ease.
+pub fn Picture.melt(mut p: Picture, from: f32, to: f32) {
+    for y in 0..p.h {
+        let t = ui.clamp01(((y.to_f32() + 0.5) / p.h.to_f32() - from) / (to - from))
+        let keep = 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+        let alpha = (keep * 255.0 + 0.5).to_u8()
+        let at = y * p.w * 4 + 3
+        for _ in 0..p.w { p.rgba[at] = alpha; at += 4 }
+    }
+}
+
+/// A small, soft, darker copy: stretched back to full size it reads as the picture out of focus.
+pub fn Picture.asleep(p: Picture) -> Picture {
+    let cell = std.num.max<u64>(1, p.w / ASLEEP_W)
+    let w = p.w / cell
+    let h = std.num.max<u64>(1, p.h / cell)
+    let rgba = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let sum: [u64; 3] = [0; 3]
+            for dy in 0..cell { for dx in 0..cell {
+                let at = (std.num.min<u64>(y * cell + dy, p.h - 1) * p.w + x * cell + dx) * 4
+                for c in 0..3u64 { sum[c] += p.rgba[at + c].to_u64() }
+            } }
+            let n = cell * cell
+            let grey = (sum[0] * 3 + sum[1] * 6 + sum[2]) / (n * 10)
+            for c in 0..3u64 { rgba.push(((sum[c] / n * 6 + grey * 4) * 62 / 1000).to_u8()) }
+            rgba.push(255u8)
+        }
+    }
+    let out = Picture { w, h, rgba: move rgba }
+    for _ in 0..3u64 { out.soften() }
+    out
+}
+
+const ASLEEP_W: u64 = 160
+
+/// One three-by-three average over the colours.
+fn Picture.soften(mut p: Picture) {
+    let from = p.rgba.clone()
+    for y in 0..p.h { for x in 0..p.w { for c in 0..3u64 {
+        let sum: u64 = 0
+        for dy in 0..3u64 { for dx in 0..3u64 {
+            let sy = std.num.min<u64>((y + dy).saturating_sub(1), p.h - 1)
+            let sx = std.num.min<u64>((x + dx).saturating_sub(1), p.w - 1)
+            sum += from[(sy * p.w + sx) * 4 + c].to_u64()
+        } }
+        p.rgba[(y * p.w + x) * 4 + c] = (sum / 9).to_u8()
+    } } }
+}
+
+test "a picture whose size disagrees with its header is refused" {
+    let good: [u8; 12] = [1, 0, 0, 0, 1, 0, 0, 0, 9, 9, 9, 255]
+    assert Picture.decode(good) is .Some(_)
+    assert Picture.decode(good[0..11]) is .None
+    let huge: [u8; 8] = [255, 255, 255, 255, 1, 0, 0, 0]
+    assert Picture.decode(huge) is .None
+}

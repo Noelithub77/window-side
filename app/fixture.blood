@@ -1,0 +1,47 @@
+/// Synthetic scenarios for the window; nothing here can reach the host.
+namespace ws
+
+priv const HISTORY: u64 = 48
+
+pub fn fixture_status(scenario: str) -> Option<Status> {
+    let known: [str; 6] = ["setup", "status", "stopped", "first-boot-start", "first-boot-ready", "unavailable"]
+    let found = false
+    for name in known { if name == scenario { found = true } }
+    if !found { return .None }
+    let configured = scenario != "setup"
+    let running = scenario == "status" || scenario == "first-boot-ready"
+    let first = scenario == "first-boot-start" || scenario == "first-boot-ready"
+    let ready: Option<bool> = if running { .Some(true) } else { .None }
+    .Some(Status {
+        configured
+        vm: if configured { .Some(VmSummary { name: "window-side", memory_mib: 16384, vcpus: 10, gpu: .Some("0000:01:00.0") }) } else { .None }
+        state: if running { .Running } else if configured && scenario != "unavailable" { .Stopped } else { .Unavailable }
+        unavailable_reason: if scenario == "unavailable" { .Some("libvirt is not running") } else { .None }
+        boot_profile: .Some(if scenario == "stopped" { .Normal } else { .Gpu })
+        looking_glass: running
+        credential_saved: if scenario == "status" { .Some(false) } else if scenario == "stopped" { .Some(true) } else { .None }
+        first_boot: if first { .Some(FirstBoot { stage: if running { .Ready } else { .Start }, storage_ready: ready, network_ready: ready }) } else { .None }
+        uptime_seconds: if running { .Some(if scenario == "status" { 3349 } else { 420 }) } else { .None }
+        processes: if running { .Some(if scenario == "status" { 142 } else { 96 }) } else { .None }
+    })
+}
+
+priv fn wave(t: f32, rate: f32, phase: f32) -> f32 { std.f32.sin(t * rate + phase) }
+
+pub fn fixture_sample(step: u64) -> Sample {
+    let t = step.to_f32()
+    let cpu: f32 = 38.0 + 17.0 * wave(t, 0.21, 0.0) + 9.0 * wave(t, 0.67, 1.0)
+    let memory: f32 = 61.0 + 5.0 * wave(t, 0.09, 2.0)
+    Sample {
+        cpu: .Some(cpu), memory: .Some(memory), memory_used_mib: .Some(memory * 163.84)
+        gpu: .Some(52.0 + 24.0 * wave(t, 0.16, 4.0) + 6.0 * wave(t, 0.8, 0.0))
+        down: .Some((2.4 + 1.9 * wave(t, 0.31, 0.5)) * 1048576.0)
+        up: .Some((0.5 + 0.35 * wave(t, 0.4, 2.0)) * 1048576.0)
+    }
+}
+
+pub fn fixture_history() -> Vec<Sample> {
+    let out: Vec<Sample> = []
+    for i in 0..HISTORY { out.push(fixture_sample(i)) }
+    out
+}

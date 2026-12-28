@@ -1,0 +1,66 @@
+/// `ws`: runs the Windows install from a dual boot beside Linux.
+namespace ws
+
+priv fn fonts(dir: str) -> ui.app.FontSet {
+    let set = ui.app.FontSet.new()
+    set.add(16u8, "$dir/inter-regular.ttf")
+    set.add(17u8, "$dir/inter-semibold.ttf")
+    set.add(18u8, "$dir/inter-light.ttf")
+    set
+}
+
+priv fn shell(_s: ws.gui.App, mut sh: ui.app.Shell<ui.app.Main, ws.gui.Msg>) {
+    sh.window_with(ui.app.MAIN, "window-side", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(1180.0, 800.0), min: .Some(ui.app.Size.new(900.0, 620.0)) }
+        capacity: 1024
+    })
+    sh.every("tick", std.time.seconds(2), .Tick)
+}
+
+priv fn draw(_w: ui.app.Main, s: ws.gui.App, mut v: ui.View<ws.gui.Msg>) { ws.gui.draw(s, mut v) }
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, ui.WindowHost } { start() }
+}
+
+priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let scenario = std.sys.Env.var("WS_GUI_FIXTURE") ?? "status"
+    let font_dir = std.sys.Env.var("WS_FONT_DIR") ?? "app/assets/fonts"
+    let state = match move ws.gui.App.fixture(scenario) {
+        .Some(app) => move app
+        .None => {
+            std.sys.Stdio.eprintln("window-side: Unknown GUI fixture: $scenario")
+            return 1
+        }
+    }
+    let picture: Option<ws.gui.Picture> = .None
+    if std.sys.Env.var("WS_PICTURE") is .Some(path) {
+        let empty: Vec<u8> = []
+        let data = std.sys.Fs.read(path) catch {
+            _ => {
+                std.sys.Stdio.eprintln("window-side: Could not read the saved picture at $path")
+                move empty
+            }
+        }
+        picture = ws.gui.Picture.decode(data)
+    }
+    let r = ui.app.Runner.open<ui.app.Main, ws.gui.Msg>()
+    defer r.close()
+    r.set_fonts(fonts(font_dir))
+    while r.next(mut state, shell, draw, ws.gui.update) {
+        if state.picture.is_none() && picture is .Some(_) {
+            if move picture is .Some(p) {
+                let soft = p.asleep()
+                soft.melt(0.40, 0.98)
+                p.melt(0.20, 0.76)
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    state.picture = w.upload_image(p.rgba, p.w, p.h)
+                    state.asleep = w.upload_image(soft.rgba, soft.w, soft.h)
+                }
+                r.invalidate(ui.app.MAIN)
+            }
+            picture = .None
+        }
+    }
+    0
+}

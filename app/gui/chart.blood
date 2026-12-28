@@ -1,0 +1,34 @@
+/// The one curve: recent history of the picked reading, edge to edge.
+namespace ws.gui
+
+const POINTS: u64 = 48
+
+fn chart_y(value: f32, top: f32, h: f32) -> f32 { h - 10.0 - ui.clamp01(value / top) * (h - 20.0) }
+
+fn curve(mut c: ui.canvas.Ctx, points: [f32], first: u64, last: u64, top: f32, w: f32, h: f32, filled: bool) {
+    if points.len < 2 { return }
+    let step = w / (points.len - 1).to_f32()
+    let prev = ui.canvas.Pt.new(0.0, chart_y(points[0], top, h))
+    let from = prev
+    let line = ui.canvas.StrokeStyle { width: 1.6, ink: white(0.92), caps: ui.CAP_ROUND }
+    for i in 1..points.len {
+        let p = ui.canvas.Pt.new(step * i.to_f32(), chart_y(points[i], top, h))
+        let mid = if i + 1 == points.len { p } else { prev.mid(p) }
+        // The wash follows the drawn curve, two steps per segment, so it never shows past the line.
+        let q = ui.canvas.Pt.new(from.x * 0.25 + prev.x * 0.5 + mid.x * 0.25, from.y * 0.25 + prev.y * 0.5 + mid.y * 0.25)
+        if i >= first && i < last {
+            if filled { wash(mut c, from, q, h, 0.11); wash(mut c, q, mid, h, 0.11) } else { c.quad_bezier(from, prev, mid, line) }
+        }
+        from = mid
+        prev = p
+    }
+}
+
+/// One strip under the line, brightest at the top of the canvas and clear at the bottom.
+fn wash(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, h: f32, fill: f32) {
+    let clear = white(0.0)
+    let lo = ui.canvas.Pt.new(a.x, h)
+    let ink_a = white(fill * (1.0 - a.y / h)); let ink_b = white(fill * (1.0 - b.y / h))
+    c.tri(a, b, lo, ink_a, ink_b, clear, 0u32)
+    c.tri(b, ui.canvas.Pt.new(b.x, h), lo, ink_b, clear, clear, 0u32)
+}

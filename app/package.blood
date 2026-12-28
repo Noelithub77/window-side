@@ -1,0 +1,10 @@
+/// window-side: one binary, `ws`, that is both the desktop app and the CLI.
+Package {
+    name: "ws"
+    entry: "ws.main"
+    deps: [
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.app", allow_ffi: true },
+    ]
+}

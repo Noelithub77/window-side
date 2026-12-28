@@ -1,0 +1,46 @@
+/// `ui`: the retained UI toolkit, over the pure routing, document, handoff and render kernels; `tests`
+/// holds its tests; runnable examples live in the nested `ui.examples` package under `examples/`.
+/// `ffi` is the native host: `blood build` of any program in or depending on `ui` compiles `mac/*.m` (ARC only) on macOS, `linux/*.c` (Wayland/X11 + wgpu/Vulkan + HarfBuzz/FreeType) on Linux, or `win/*.c` (Win32/DirectComposition + D3D12 + DirectWrite + IMM32 + UIA) on Windows.
+Package {
+    name: "ui"
+    caps: []
+    test_caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "abi", source: .Blood },
+        Dep { name: "color", source: .Blood },
+        Dep { name: "gpu", source: .Blood },
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "ui.authority" },
+        Dep { name: "ui.doc" },
+        Dep { name: "ui.handoff" },
+        Dep { name: "ui.render_plan" },
+        Dep { name: "ui.tokens" },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_ui_*", "blood_mac_*", "blood_linux_*", "blood_win_*"]
+        // Common C sources would root desktop callbacks even in a zero-import WebAssembly build.
+        common: Link { include_dirs: ["."] }
+        // Optional Linux desktop libraries emitted via ELF `.deplibs` (`UI_LINUX_DEP_LIB`) only
+        // when their headers exist via `__has_include`. `optional=<lib>` allowlists `.deplibs`
+        // entries without forcing `-l<lib>` on headless builds where the headers/libs are absent.
+        linux: Link {
+            c_sources: ["linux/wayland_stubs.c", "linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c"]
+            include_dirs: ["linux", "linux/third_party", "mac", "wgpu/include"]
+            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
+            libs: [
+                "optional=wayland-client",
+                "optional=xkbcommon",
+                "optional=xcb",
+                "optional=xcb-randr",
+                "optional=wgpu_native",
+                "m",
+                "dl",
+                "optional=harfbuzz",
+                "optional=fontconfig",
+                "optional=freetype",
+                "optional=dbus-1",
+            ]
+            ld_flags: ["-Lwgpu/lib"]
+        }
+    } }
+}

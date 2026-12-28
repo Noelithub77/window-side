@@ -1,0 +1,48 @@
+/// What the window and the tray know about Windows, as the backend reports it.
+namespace ws
+
+@derive(Copy, Eq, Show)
+pub enum VmState { Running, Stopped, Paused, Stopping, Unavailable }
+
+/// Which side of the boot menu this Linux session came from: who owns the graphics card.
+@derive(Copy, Eq, Show)
+pub enum BootProfile { Normal, Gpu }
+
+@derive(Copy, Eq, Show)
+pub enum DiskMode { Whole, Partition }
+
+@derive(Copy, Eq, Show)
+pub enum FirstBootStage { Start, Drivers, SignIn, Ready, GpuBoot, Complete }
+
+@derive(Copy, Eq, Show)
+pub struct FirstBoot { stage: FirstBootStage, storage_ready: Option<bool> = .None, network_ready: Option<bool> = .None }
+
+@derive(Eq, Show)
+pub struct VmSummary { name: str, memory_mib: u64, vcpus: u64, gpu: Option<str> = .None, disk_mode: DiskMode = .Whole }
+
+@derive(Show)
+pub struct Status {
+    unavailable_reason: Option<str> = .None
+    configured: bool = false
+    vm: Option<VmSummary> = .None
+    state: VmState = .Unavailable
+    boot_profile: Option<BootProfile> = .None
+    storage_error: Option<str> = .None
+    uptime_seconds: Option<u64> = .None
+    processes: Option<u64> = .None
+    credential_saved: Option<bool> = .None
+    first_boot: Option<FirstBoot> = .None
+    looking_glass: bool = false
+}
+
+pub fn Status.live(s: Status) -> bool { s.state is .Running || s.state is .Paused }
+
+@derive(Copy, Show)
+pub struct Sample {
+    cpu: Option<f32> = .None
+    memory: Option<f32> = .None
+    memory_used_mib: Option<f32> = .None
+    gpu: Option<f32> = .None
+    down: Option<f32> = .None
+    up: Option<f32> = .None
+}

@@ -1,0 +1,97 @@
+/// The window's state, its messages and the frame around every page.
+namespace ws.gui
+
+@derive(Copy, Eq, Show)
+pub enum Page { Overview, Settings }
+
+@derive(Copy, Eq, Show)
+pub enum Vital { Cpu, Memory, Gpu, Network }
+
+@derive(Copy, Eq, Show)
+pub enum Sheet { None, Power, Keys, Restart(ws.BootProfile) }
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Go(Page)
+    Pick(Vital)
+    Open(Sheet)
+    Tick
+    Launch, Console, Stop, ForceStop
+    Owner(ws.BootProfile)
+    Done
+}
+
+pub struct App {
+    status: ws.Status
+    samples: Vec<ws.Sample>
+    page: Page = .Overview
+    vital: Vital = .Cpu
+    sheet: Sheet = .None
+    busy: Option<str> = .None
+    pending: Option<Msg> = .None
+    step: u64 = 48
+    /// The newest picture of Windows, kept from the last session while it is off.
+    picture: ui.ImageId = ui.ImageId.none()
+    asleep: ui.ImageId = ui.ImageId.none()
+}
+
+pub fn App.fixture(scenario: str) -> Option<App> {
+    let status = ws.fixture_status(scenario)?
+    let samples: Vec<ws.Sample> = if status.live() { ws.fixture_history() } else { [] }
+    .Some(App { status, samples: move samples })
+}
+
+pub fn App.latest(s: App) -> ws.Sample {
+    if s.samples.len() == 0 { ws.Sample {} } else { s.samples[s.samples.len() - 1] }
+}
+
+fn vital_value(v: Vital, s: ws.Sample) -> Option<f32> {
+    match v { .Cpu => s.cpu, .Memory => s.memory, .Gpu => s.gpu, .Network => s.down }
+}
+
+fn App.start(mut s: App, label: str, move after: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.busy = .Some(label.clone())
+    s.pending = .Some(move after)
+    s.sheet = .None
+    cmds.after(std.time.millis(900), .Done)
+}
+
+pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Go(page) => { s.page = page; s.sheet = .None }
+        .Pick(vital) => s.vital = vital
+        .Open(sheet) => s.sheet = if s.sheet == sheet { .None } else { sheet }
+        .Tick => {
+            if !s.status.live() { return }
+            s.step += 1
+            if s.samples.len() >= 48 { let _ = s.samples.remove(0) catch { std.NotFound {} => return } }
+            s.samples.push(ws.fixture_sample(s.step))
+        }
+        .Done => {
+            s.busy = .None
+            let after = s.pending
+            s.pending = .None
+            match after {
+                .Some(.Launch) => { s.status = ws.fixture_status("status") ?? s.status; s.samples = ws.fixture_history() }
+                .Some(.Stop) => { s.status = ws.fixture_status("stopped") ?? s.status; s.samples = [] }
+                .Some(.Owner(profile)) => s.status.boot_profile = .Some(profile)
+                _ => {}
+            }
+        }
+        .Launch => s.start("Starting", .Launch, mut cmds)
+        .Console => s.start("Opening", .Console, mut cmds)
+        .Stop => s.start("Shutting down", .Stop, mut cmds)
+        .ForceStop => s.start("Stopping", .Stop, mut cmds)
+        .Owner(profile) => s.start("Restarting", .Owner(profile), mut cmds)
+    }
+}
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    let ground = v.style(ui.Style { gradient: .Some(ui.Gradient { from: dark(0.46), to: dark(0.60), vertical: true }) })
+    v.stack("window", ui.Box.fill()) { mut v =>
+        v.rect("ground", ui.Box { style: ground, w: .Fill, h: .Fill })
+        draw_overview(s, w, h, mut v)
+    }
+}
