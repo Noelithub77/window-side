@@ -23,7 +23,7 @@ cleanup() {
 }
 trap cleanup EXIT
 omabox up "$box" --no-shell --net isolated --size 1280x900@60 --seed "$binary:.local/bin/ws" --seed "$root/app/assets/fonts:.local/share/window-side/fonts" --json > "$output/box.json"
-for screen in setup first-boot-start first-boot-ready status stopped unavailable; do
+for screen in setup first-boot-start first-boot-ready status stopped monitor unavailable; do
   omabox run -b "$box" -d -- env WS_GUI_FIXTURE="$screen" sh -c 'exec "$HOME/.local/bin/ws"' >/dev/null
   omabox wait -b "$box" --timeout 20s window class:window-side >/dev/null
   sleep 1

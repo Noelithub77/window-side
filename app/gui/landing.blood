@@ -25,6 +25,9 @@ fn headline_of(s: App, look: ws.Look) -> Headline {
     for wrong in [s.problem.clone(), s.status.storage_error.clone(), s.status.unavailable_reason.clone()] {
         if wrong is .Some(why) { return Headline { word, line: why.clone(), rgb: look.rose } }
     }
+    // Why Linux keeps the graphics card, or what stops working while Windows has it.
+    let lending = s.status.lending
+    if lending.detail is .Some(why) && (lending.blocked_by is .Some(_) || !s.status.live()) { return Headline { word, line: why.clone(), rgb, turning: s.status.state is .Stopping } }
     let line = match s.status.uptime_seconds { .Some(secs) => if s.status.live() { "for ${ws.uptime(secs)}" } else { "" }, .None => "" }
     Headline { word, line, rgb, turning: s.status.state is .Stopping }
 }

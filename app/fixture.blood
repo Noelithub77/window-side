@@ -2,7 +2,7 @@
 namespace ws
 
 pub fn fixture_status(scenario: str) -> Option<Status> {
-    let known: [str; 6] = ["setup", "status", "stopped", "first-boot-start", "first-boot-ready", "unavailable"]
+    let known: [str; 7] = ["setup", "status", "stopped", "monitor", "first-boot-start", "first-boot-ready", "unavailable"]
     let found = false
     for name in known { if name == scenario { found = true } }
     if !found { return .None }
@@ -15,9 +15,10 @@ pub fn fixture_status(scenario: str) -> Option<Status> {
         vm: if configured { .Some(VmSummary { name: "window-side", memory_mib: 16384, vcpus: 10, gpu: .Some("0000:01:00.0") }) } else { .None }
         state: if running { .Running } else if configured && scenario != "unavailable" { .Stopped } else { .Unavailable }
         unavailable_reason: if scenario == "unavailable" { .Some("libvirt is not running") } else { .None }
-        boot_profile: .Some(if scenario == "stopped" { .Normal } else { .Gpu })
+        boot_profile: .Some(if scenario == "stopped" || scenario == "monitor" { .Normal } else { .Gpu })
         looking_glass: running
-        credential_saved: if scenario == "status" { .Some(false) } else if scenario == "stopped" { .Some(true) } else { .None }
+        lending: if scenario == "monitor" { CardFacts { name: "the RTX", monitors: ["HDMI"], ports: ["HDMI"] }.lending() } else { Lending {} }
+        credential_saved: if scenario == "status" { .Some(false) } else if scenario == "stopped" || scenario == "monitor" { .Some(true) } else { .None }
         first_boot: if first { .Some(FirstBoot { stage: if running { .Ready } else { .Start }, storage_ready: ready, network_ready: ready }) } else { .None }
         uptime_seconds: if running { .Some(if scenario == "status" { 3349 } else { 420 }) } else { .None }
         processes: if running { .Some(if scenario == "status" { 142 } else { 96 }) } else { .None }

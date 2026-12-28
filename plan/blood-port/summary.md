@@ -10,7 +10,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 - **Stopping, in place:** Open, Shut down and Force stop sit on the page. Force stop asks there, with Force stop and Continue; Escape continues. It is offered during a start and a shutdown too. It replaced the full pause and its large words. [chosen]
 - **Settings, welcome, setup, first boot:** keep the original look: icon tiles, pastel colours, cards. Only the main screen is a new design. [chosen]
 - **Graphics card owner:** a Linux/Windows switch on the landing only, not in settings. It asks once more before restarting. [chosen]
-- **Lending the card:** in a normal boot Windows can borrow the whole card while it runs (`gpu.lend`, off by default). A monitor on the card or a program using it always wins, and Windows then uses the virtual display. [chosen]
+- **Lending the card:** in a normal boot Windows can borrow the whole card while it runs (`gpu.lend`, off by default). A monitor on the card or a program using it always wins, and Windows then uses the virtual display. The switch is in settings; the main screen says under the status why the card stays with Linux. [chosen]
 
 ## Layout
 

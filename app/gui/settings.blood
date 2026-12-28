@@ -16,7 +16,7 @@ fn draw_settings(s: App, w: f32, mut v: ui.View<Msg>) {
         v.scroll("page", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
             v.row("columns", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
                 v.col("left", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
-                    if s.status.vm is .Some(vm) { machine(vm, look, free, mut v) }
+                    if s.status.vm is .Some(vm) { machine(s, vm, look, free, mut v) }
                     display_card(s, look, free, mut v)
                 }
                 v.col("right", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }) { mut v =>
@@ -55,7 +55,7 @@ fn draw_top(s: App, look: ws.Look, mut v: ui.View<Msg>) {
     }
 }
 
-fn machine(vm: ws.VmSummary, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
+fn machine(s: App, vm: ws.VmSummary, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
     card(mut v, "machine", "Windows", .HardDrive, look.mint, { mut v => quiet_button(mut v, "change", "Change", .Some(.SlidersHorizontal), white(0.95), free, .Change) }) { mut v =>
         v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             v.row("a", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
@@ -67,6 +67,19 @@ fn machine(vm: ws.VmSummary, look: ws.Look, free: bool, mut v: ui.View<Msg>) {
                 spec(mut v, "storage", .HardDrive, look.sky, if vm.disk_mode is .Whole { "Whole drive" } else { "Partition" }, "Storage")
             }
         }
+        if vm.gpu is .Some(_) { lend_strip(s, look, free && s.status.state is .Stopped, mut v) }
+    }
+}
+
+/// Lets Windows borrow the graphics card in a normal boot. The main screen says when something keeps it with Linux.
+fn lend_strip(s: App, look: ws.Look, on: bool, mut v: ui.View<Msg>) {
+    let lent = s.status.lending.on
+    strip(mut v, "lend") { mut v =>
+        icon(mut v, "i", .Gpu, 16.0, quiet())
+        label(mut v, "t", "Lend graphics card", 14.0, FACE_TEXT, white(0.95))
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        segment(mut v, "off", "Off", !lent, look.rose, on, if on { .Lend(false) } else { .Nothing })
+        segment(mut v, "on", "On", lent, look.rose, on, if on { .Lend(true) } else { .Nothing })
     }
 }
 

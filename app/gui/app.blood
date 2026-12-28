@@ -22,7 +22,7 @@ pub enum Msg {
     Launch, LaunchAnyway, NotNow, GiveUp, Console, Stop, ForceStop, AskForce(bool)
     Owner(ws.BootProfile)
     Ask(Option<ws.BootProfile>)
-    Change, SetUpLookingGlass, AddPanel
+    Change, SetUpLookingGlass, AddPanel, Lend(bool)
     /// Setup: leaving the welcome screen, its steps and its answers.
     Begin, LeaveSetup, Look, Next, GoStep(u64), Apply, Unfold
     Install(str), Card(Option<str>), Memory(u64), Threads(u64), Over(Option<u64>)
@@ -244,6 +244,7 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.pending = .None
             match after {
                 .Some(.Launch) => { s.status = ws.fixture_status("status") ?? s.status; s.samples = ws.fixture_history() }
+                .Some(.Lend(on)) => { s.status = ws.fixture_status(if on { "monitor" } else { "stopped" }) ?? s.status }
                 .Some(.Stop) => { s.status = ws.fixture_status("stopped") ?? s.status; s.samples = [] }
                 .Some(.Owner(profile)) => s.status.boot_profile = .Some(profile)
                 .Some(.Next) => if s.wizard.choices is .Some(c) { s.wizard.draft = .Some(ws.fixture_draft(c)) }
@@ -323,6 +324,7 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.start("Resizing", .Resolution(w, h), .Nothing, mut cmds)
         }
         .SetUpLookingGlass => s.start("Setting up Looking Glass", .SetUpLookingGlass, .Nothing, mut cmds)
+        .Lend(on) => if on != s.status.lending.on { s.start("Saving", .Lend(on), .Lend(on), mut cmds) }
         .AddPanel => s.start("Adding to panel", .AddPanel, .Nothing, mut cmds)
         .Appear(a) => if a != s.desk.appearance { s.start("Saving", .Appear(a), .Appear(a), mut cmds) }
         .Type(text) => s.type_in(text)
