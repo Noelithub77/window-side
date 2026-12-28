@@ -22,7 +22,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 
 ## Open
 
-- Starting, opening Looking Glass and shutting down work on the real Windows. Never tried there: its picture on the main screen, moving memory while it runs, and setup from the live window.
+- Starting, signing in, opening Looking Glass, shutting down, taking its picture and moving 2 GB of memory out and back work on the real Windows. Never tried there: the app balancing memory by itself, and setup from the live window.
 - Screen readers: the window describes its controls, but the build leaves out the D-Bus bridge that would announce them.
 
 ## Ported
