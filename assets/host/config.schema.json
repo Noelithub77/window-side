@@ -1,0 +1,199 @@
+{
+  "$defs": {
+    "Boot": {
+      "additionalProperties": false,
+      "properties": {
+        "gpu_entry": {
+          "type": "string"
+        },
+        "normal_entry": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "normal_entry",
+        "gpu_entry"
+      ],
+      "type": "object"
+    },
+    "Disk": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Whole mode: /dev/disk/by-id name of the drive. Partition mode: GPT GUID of the Windows partition.",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/DiskMode",
+          "default": "whole"
+        },
+        "windows_partition_uuid": {
+          "description": "Filesystem UUID of the Windows system partition, checked before every start.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "windows_partition_uuid"
+      ],
+      "type": "object"
+    },
+    "DiskMode": {
+      "description": "How Windows reaches the VM: its own drive, or only its partition on a drive shared with Linux.",
+      "enum": [
+        "whole",
+        "partition"
+      ],
+      "type": "string"
+    },
+    "Gpu": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "audio_address": {
+          "description": "Some laptops hide the GPU's HDMI audio function.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ids": {
+          "description": "vendor:device IDs claimed by vfio-pci in the GPU boot profile.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "address",
+        "ids"
+      ],
+      "type": "object"
+    },
+    "Hooks": {
+      "additionalProperties": false,
+      "description": "Optional commands for machine-specific power or storage policies.",
+      "properties": {
+        "before_start": {
+          "default": [],
+          "description": "Runs before every start; a non-zero exit stops the start.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "storage_status": {
+          "default": [],
+          "description": "Prints `{\"ready\": bool}` JSON describing the Windows disk.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Vm": {
+      "additionalProperties": false,
+      "properties": {
+        "memory_mib": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "vcpus": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "virtio": {
+          "default": true,
+          "description": "Windows has the VirtIO drivers, so the disk and network use VirtIO instead of SATA and e1000e.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "memory_mib",
+        "vcpus"
+      ],
+      "type": "object"
+    },
+    "Windows": {
+      "additionalProperties": false,
+      "properties": {
+        "provisioned": {
+          "default": true,
+          "description": "False until first-boot provisioning and the VirtIO reboot have been verified.",
+          "type": "boolean"
+        },
+        "refresh_hz": {
+          "description": "Refresh rate given to the Looking Glass virtual display, as Windows expects it.",
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "user",
+        "refresh_hz"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Machine-specific choices written by `ws setup`; nothing here is committed to the repo.",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "boot": {
+      "$ref": "#/$defs/Boot",
+      "default": {
+        "gpu_entry": "Omarchy/window-side-gpu",
+        "normal_entry": "Omarchy/linux-omarchy"
+      }
+    },
+    "disk": {
+      "$ref": "#/$defs/Disk"
+    },
+    "gpu": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Gpu"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hooks": {
+      "$ref": "#/$defs/Hooks",
+      "default": {
+        "before_start": [],
+        "storage_status": []
+      }
+    },
+    "vm": {
+      "$ref": "#/$defs/Vm"
+    },
+    "windows": {
+      "$ref": "#/$defs/Windows"
+    }
+  },
+  "required": [
+    "vm",
+    "disk",
+    "windows"
+  ],
+  "title": "Config",
+  "type": "object"
+}

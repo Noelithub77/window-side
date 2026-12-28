@@ -1,0 +1,82 @@
+/// Renders the libvirt domain from setup choices.
+namespace ws
+
+pub struct Machine {
+    name: str
+    uuid: str
+    mac: str
+    memory_mib: u64
+    vcpus: u64
+    threads_per_core: u64
+    /// Host processors for each virtual one, then for QEMU's own threads; empty when unpinned.
+    vcpu_pins: Vec<u64>
+    emulator_pins: Vec<u64>
+    disk: str
+    serial: Option<str>
+    /// Windows needs the VirtIO drivers before it can boot from a VirtIO disk.
+    virtio: bool
+}
+
+/// `1-3,7` from a list in any order.
+fn ranges(cpus: Vec<u64>) -> str {
+    let list = cpus.clone()
+    list.sort()
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < list.len() {
+        let start = list[i]
+        while i + 1 < list.len() && list[i + 1] == list[i] + 1 { i += 1 }
+        parts.push(if start == list[i] { "$start" } else { "$start-${list[i]}" })
+        i += 1
+    }
+    std.text.join(parts, ",")
+}
+
+pub fn Machine.xml(m: Machine) -> str {
+    let threads = if m.vcpus % m.threads_per_core == 0 { m.threads_per_core } else { 1 }
+    let tune = ""
+    if m.vcpu_pins.len() == m.vcpus && m.emulator_pins.len() > 0 {
+        let rest = ranges(m.emulator_pins)
+        let lines: Vec<str> = ["  <cputune>"]
+        for i in 0..m.vcpus { lines.push("    <vcpupin vcpu=\"$i\" cpuset=\"${m.vcpu_pins[i]}\"/>") }
+        lines.push("    <emulatorpin cpuset=\"$rest\"/>\n    <iothreadpin iothread=\"1\" cpuset=\"$rest\"/>\n  </cputune>\n")
+        tune = std.text.join(lines, "\n")
+    }
+    let filled = DOMAIN_XML
+        .replace("@NAME@", m.name).replace("@UUID@", m.uuid).replace("@MAC@", m.mac).replace("@DISK@", m.disk)
+        .replace("@MEMORY@", "${m.memory_mib}").replace("@VCPUS@", "${m.vcpus}").replace("@THREADS@", "$threads").replace("@CORES@", "${m.vcpus / threads}")
+        .replace("@CPUTUNE@", tune).replace("@SPICE_SOCKET@", SPICE_SOCKET)
+        .replace("@SERIAL@", match m.serial { .Some(s) => "      <serial>$s</serial>\n", .None => "" })
+    // One VirtIO queue for each processor lets Windows submit reads without sharing.
+    if m.virtio { filled.replace("@TARGET@", "vda").replace("@BUS@", "virtio").replace("@NIC@", "virtio").replace("@DRIVER_EXTRA@", " iothread=\"1\" queues=\"${std.num.min<u64>(m.vcpus, 16)}\"") }
+    else { filled.replace("@TARGET@", "sda").replace("@BUS@", "sata").replace("@NIC@", "e1000e").replace("@DRIVER_EXTRA@", "") }
+}
+
+/// The text between two marks, such as `<uuid>` and `</uuid>`.
+pub fn between(text: str, start: str, end: str) -> Option<str> {
+    let parts = text.split(start)
+    if parts.len() < 2 { return .None }
+    let rest = parts[1].split(end)
+    if rest.len() < 2 { .None } else { .Some(rest[0].trim().clone()) }
+}
+
+fn sample_machine() -> Machine {
+    Machine {
+        name: "window-side", uuid: "abc", mac: "52:54:00:00:00:01", memory_mib: 16384, vcpus: 8, threads_per_core: 2
+        vcpu_pins: [4, 5, 6, 7, 8, 9, 10, 11], emulator_pins: [15, 12, 13, 14], disk: "/dev/mapper/window-side", serial: .Some("CT1000"), virtio: true
+    }
+}
+
+test "pins, topology and identity reach the domain" {
+    let xml = sample_machine().xml()
+    for part in ["<vcpupin vcpu=\"7\" cpuset=\"11\"/>", "<emulatorpin cpuset=\"12-15\"/>", "cores=\"4\" threads=\"2\"", "<target dev=\"vda\" bus=\"virtio\"/>", "socket=\"$SPICE_SOCKET\""] { assert xml.contains(part) }
+    assert !xml.contains("@")
+    assert between(xml, "<uuid>", "</uuid>") == .Some("abc") && between(xml, "<mac address=\"", "\"") == .Some("52:54:00:00:00:01") && between(xml, "<serial>", "</serial>") == .Some("CT1000")
+    assert ranges([3, 1, 2, 7]) == "1-3,7"
+}
+
+test "the first boot uses SATA and e1000e without pins" {
+    let xml = Machine { virtio: false, vcpu_pins: [], serial: .None, ..sample_machine() }.xml()
+    assert xml.contains("<target dev=\"sda\" bus=\"sata\"/>") && xml.contains("<model type=\"e1000e\"/>")
+    assert !xml.contains("cputune") && !xml.contains("<serial>") && !xml.contains("@")
+}

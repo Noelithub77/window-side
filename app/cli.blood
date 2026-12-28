@@ -41,8 +41,50 @@ fn status_line(domain: str, profile: Option<BootProfile>) -> str needs { std.sys
     "window-side: ${if state == "" { "not configured" } else { state }} (boot profile: $entry)"
 }
 
+/// Values given as `--name value` or `--name=value`; anything else is refused.
+fn flags(args: Vec<str>, from: u64, known: [str]) -> std.Map<str, str> fails { Problem } {
+    let out: std.Map<str, str> = std.Map.new()
+    let i = from
+    while i < args.len() {
+        let parts = args[i].split("=")
+        if !holds(known, parts[0]) { fail Problem { text: "Unexpected argument: ${args[i]}" } }
+        if parts.len() > 1 { out.insert(parts[0].clone(), args[i][parts[0].len() + 1..args[i].len()].clone()) }
+        else {
+            i += 1
+            if i >= args.len() { fail Problem { text: "${parts[0]} needs a value" } }
+            out.insert(parts[0].clone(), args[i].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+fn whole(name: str, value: str) -> u64 fails { Problem } { std.num.parse_u64(value) catch { _ => fail Problem { text: "$name needs a whole number, not $value" } } }
+
+fn given_value(flags: std.Map<str, str>, name: str) -> Option<str> { .Some(flags.get(name) catch { std.NotFound {} => return .None }) }
+
+/// Unset values use the detected defaults.
+fn chosen(args: Vec<str>, i: Inventory, existing: Option<Config>) -> Choices fails { Problem } {
+    let given = flags(args, 2, ["--windows", "--gpu", "--memory-gib", "--vcpus", "--plugin"])?
+    let .Some(c) = i.default_choices(existing) else { fail problem("No Windows install was found") }
+    if given_value(given, "--windows") is .Some(v) { c.windows = v.clone() }
+    if given_value(given, "--gpu") is .Some(v) { c.gpu = if v == "none" { .None } else { .Some(v.clone()) } }
+    if given_value(given, "--memory-gib") is .Some(v) { c.memory_mib = std.num.min<u64>(whole("--memory-gib", v)?, 1048576) * 1024 }
+    if given_value(given, "--vcpus") is .Some(v) { c.vcpus = whole("--vcpus", v)? }
+    if given_value(given, "--plugin") is .Some(v) {
+        if v != "true" && v != "false" { fail problem("--plugin needs true or false") }
+        c.plugin = v == "true"
+    }
+    c
+}
+
 fn setup_command(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
     let step = if args.len() > 1 { args[1].clone() } else { "" }
     if step == "detect" { print_json(std.json.encode(detect()?))? }
+    else if step == "plan" {
+        let found = detect()?
+        let existing = Config.find() catch { Problem { .. } => .None }
+        print_json(std.json.encode(make_plan(found, chosen(args, found, existing)?, existing)?))?
+    }
     else { fail Problem { text: "The Blood app does not have `ws setup $step` yet." } }
 }

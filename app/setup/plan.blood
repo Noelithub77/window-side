@@ -1,0 +1,196 @@
+/// Turns detected hardware and a few choices into the VM, its config and the system files, without writing anything.
+namespace ws
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Choices {
+    /// Partition of the chosen Windows install.
+    windows: str
+    gpu: Option<str>
+    memory_mib: u64
+    vcpus: u64
+    plugin: bool
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Plan {
+    config: Config
+    domain_xml: str
+    root: RootPlan
+    plugin: bool
+    /// Short facts to know before applying.
+    notes: Vec<str>
+}
+
+pub fn Inventory.usable_gpus(i: Inventory) -> Vec<FoundGpu> {
+    let out: Vec<FoundGpu> = []
+    if i.system.boot_profile is .None { return out }
+    for g in i.gpus { if g.blocker is .None || g.blocker == .Some(.IommuOff) { out.push(g.clone()) } }
+    out
+}
+
+/// Linux keeps four gigabytes and two processors.
+pub fn Inventory.memory_limit_mib(i: Inventory) -> u64 { if i.system.memory_mib < 6144 { 2048 } else { i.system.memory_mib - 4096 } }
+pub fn Inventory.vcpu_limit(i: Inventory) -> u64 { if i.system.cpus.len() < 4 { 2 } else { i.system.cpus.len() - 2 } }
+
+/// The current setup when there is one; otherwise half the memory and processors, the largest Windows and the first usable card.
+pub fn Inventory.default_choices(i: Inventory, existing: Option<Config>) -> Option<Choices> {
+    if existing is .Some(c) {
+        for w in i.windows {
+            if w.filesystem_uuid != c.disk.windows_partition_uuid { continue }
+            return .Some(Choices { windows: w.partition.clone(), gpu: match c.gpu { .Some(g) => .Some(g.address.clone()), .None => .None }, memory_mib: c.vm.memory_mib, vcpus: c.vm.vcpus, plugin: i.system.omarchy })
+        }
+    }
+    if i.windows.len() == 0 { return .None }
+    let cards = i.usable_gpus()
+    let half = std.num.max<u64>(i.system.memory_mib / 2048, 4) * 1024
+    .Some(Choices {
+        windows: i.windows[0].partition.clone(), gpu: if cards.len() > 0 { .Some(cards[0].address.clone()) } else { .None }
+        memory_mib: std.num.min<u64>(half, i.memory_limit_mib()), vcpus: std.num.max<u64>(std.num.min<u64>(i.system.cpus.len() / 4 * 2, i.vcpu_limit()), 2), plugin: i.system.omarchy
+    })
+}
+
+/// On hybrid Intel processors Windows gets whole performance cores and QEMU's own threads the efficiency cores.
+fn pins(host: HostFacts, vcpus: u64) -> (Vec<u64>, Vec<u64>) {
+    let fast = host.performance_cpus.len()
+    if host.efficiency_cpus.len() == 0 || fast < vcpus { return ([], []) }
+    let chosen: Vec<u64> = []
+    for i in fast - vcpus..fast { chosen.push(host.performance_cpus[i]) }
+    (chosen, host.efficiency_cpus.clone())
+}
+
+/// Packages providing the missing commands and the UEFI firmware.
+fn needed_packages(host: HostFacts) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let .Some(d) = host.distro else {
+        if host.missing.len() == 0 { return [] }
+        let names: Vec<str> = []
+        for tool in host.missing { names.push(tool.command.clone()) }
+        fail Problem { text: "Install the packages that provide ${std.text.join(names, ", ")} with your package manager, then run setup again." }
+    }
+    let out: Vec<str> = []
+    for tool in host.missing { for p in tool.packages { if !holds(out, p) { out.push(p.clone()) } } }
+    if !exists(d.firmware_folder()) && !holds(out, d.firmware_package()) { out.push(d.firmware_package()) }
+    out
+}
+
+fn planned_disk(w: WindowsInstall) -> DiskConfig fails { Problem } {
+    let id = match w.mode {
+        .Partition => w.part_uuid.clone()
+        .Whole => match w.disk_id { .Some(id) => id.clone(), .None => fail problem("The Windows drive has no stable /dev/disk/by-id name") }
+    }
+    DiskConfig { mode: w.mode, id, windows_partition_uuid: w.filesystem_uuid.clone() }
+}
+
+fn planned_config(i: Inventory, w: WindowsInstall, card: Option<FoundGpu>, choices: Choices, existing: Option<Config>) -> Config fails { Problem } {
+    let disk = planned_disk(w)?
+    let gpu: Option<GpuConfig> = match card { .Some(g) => .Some(GpuConfig { address: g.address.clone(), audio_address: g.audio_address.clone(), ids: g.ids.clone() }), .None => .None }
+    let hz = i.system.refresh_hz.clone()
+    match existing {
+        .Some(old) => {
+            let same = old.disk.id == disk.id
+            Config {
+                vm: VmConfig { name: old.vm.name.clone(), memory_mib: choices.memory_mib, vcpus: choices.vcpus, virtio: same && old.vm.virtio }
+                disk, gpu, windows: WindowsConfig { user: old.windows.user.clone(), provisioned: same && old.windows.provisioned, refresh_hz: hz }, boot: old.boot.clone(), hooks: old.hooks.clone()
+            }
+        }
+        .None => Config {
+            vm: VmConfig { name: "window-side", memory_mib: choices.memory_mib, vcpus: choices.vcpus, virtio: false }
+            disk, gpu, windows: WindowsConfig { user: i.system.user.clone(), provisioned: false, refresh_hz: hz }
+        }
+    }
+}
+
+/// Keeps the VM's identity, so Windows stays activated and keeps its network.
+fn planned_domain(c: Config, host: HostFacts, same_disk: bool) -> str needs { std.sys.Env, std.sys.Fs } {
+    let old = std.sys.Fs.read_text(domain_file()) ?? ""
+    let uuid = between(old, "<uuid>", "</uuid>") ?? read_trimmed("/proc/sys/kernel/random/uuid")
+    let mac = between(old, "<mac address=\"", "\"") ?? (if uuid.len() < 6 { "52:54:00:57:49:4e" } else { "52:54:00:${uuid[0..2]}:${uuid[2..4]}:${uuid[4..6]}" })
+    let (vcpu_pins, emulator_pins) = pins(host, c.vm.vcpus)
+    Machine {
+        name: c.vm.name.clone(), uuid, mac, memory_mib: c.vm.memory_mib, vcpus: c.vm.vcpus, threads_per_core: host.threads_per_core, vcpu_pins, emulator_pins
+        disk: c.disk_link(), serial: if same_disk { between(old, "<serial>", "</serial>") } else { .None }, virtio: c.vm.virtio
+    }.xml()
+}
+
+fn drive_serial(device: str) -> str needs { std.sys.Process } fails { Problem } {
+    let properties = text("udevadm", ["info", "-q", "property", "-n", device.clone()]) catch { Problem { .. } => "" }
+    let .Some(serial) = line_after(properties, "ID_SERIAL=") else { fail problem("Could not read the drive serial") }
+    // It lands inside quotes in a udev rule.
+    if serial.contains("\"") || serial.contains("\\") { fail problem("The drive serial has characters setup cannot use") }
+    serial
+}
+
+pub fn make_plan(i: Inventory, choices: Choices, existing: Option<Config>) -> Plan needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let install: Option<WindowsInstall> = .None
+    for w in i.windows { if w.partition == choices.windows { install = .Some(w.clone()) } }
+    let .Some(w) = install else { fail problem("Choose a detected Windows install") }
+    let card: Option<FoundGpu> = .None
+    if choices.gpu is .Some(address) {
+        for g in i.usable_gpus() { if g.address == address { card = .Some(g.clone()) } }
+        if card is .None { fail problem("That GPU cannot be passed through") }
+    }
+    if choices.memory_mib < 2048 || choices.memory_mib > i.memory_limit_mib() { fail Problem { text: "Give Windows between 2 GiB and ${i.memory_limit_mib() / 1024} GiB" } }
+    if choices.vcpus < 2 || choices.vcpus > i.vcpu_limit() { fail Problem { text: "Give Windows between 2 and ${i.vcpu_limit()} CPUs" } }
+
+    let host = i.system.clone()
+    let notes: Vec<str> = []
+    if host.boot_profile is .None { notes.push("No GPU profile on this boot loader: the running entry or initramfs tool is unavailable.") }
+    if w.mode is .Partition { notes.push("Shares a drive with Linux: Windows gets only its partition and a copy of its boot files.") }
+    if w.bitlocker { notes.push("BitLocker is on: Windows asks for the recovery key in the VM, whose TPM differs.") }
+    let config = planned_config(i, w, card, choices, existing)?
+    let same_disk = match existing { .Some(old) => old.disk.id == config.disk.id, .None => false }
+    let domain_xml = planned_domain(config, host, same_disk)
+    if !config.vm.virtio { notes.push("First boot uses SATA and e1000e until the VirtIO drivers are installed.") }
+    let _ = viewer_program() catch { Problem { .. } => { notes.push("Reinstall Window Side to restore its Windows viewer."); "" } }
+
+    let files: Vec<SystemFile> = [frame_buffer_file(host.user)]
+    let gpu_kernel: Option<str> = .None
+    let boot_profile: Option<RunningBoot> = .None
+    if card is .Some(g) && host.boot_profile is .Some(boot) {
+        let current = std.sys.Fs.read_text("/proc/cmdline") catch { _ => fail problem("Could not read the kernel command line") }
+        let cmdline = gpu_arguments(current, host.iommu_flag, g.ids, g.driver)
+        for f in boot_files(boot, cmdline, host.iommu_flag, current_modules()?)? { files.push(f.clone()) }
+        if boot.loader is .Limine { gpu_kernel = .Some(boot.kernel.clone()) }
+        boot_profile = .Some(boot.clone())
+        if g.blocker == .Some(.IommuOff) { notes.push("IOMMU turns on after the next reboot; the GPU is checked again then.") }
+    }
+    let virtual_disk: Option<VirtualDisk> = .None
+    match w.mode {
+        .Whole => {
+            let has_group = try { succeeded(output("getent", ["group", "libvirt-qemu"])?) } catch { Problem { .. } => false }
+            let group = if has_group { "libvirt-qemu" } else { "kvm" }
+            files.push(drive_rule(drive_serial(w.disk)?, group))
+            if !only(config.vm.name, "._-") || !only(w.filesystem_uuid, "._-") { fail problem("The VM name or the Windows volume ID has characters setup cannot use") }
+            files.push(mount_hook(config.vm.name, w.filesystem_uuid))
+        }
+        .Partition => {
+            let .Some(esp) = w.esp else { fail problem("The drive has no EFI partition with Windows boot files") }
+            for f in virtual_disk_files(w.part_uuid, w.size / 512) { files.push(f.clone()) }
+            virtual_disk = .Some(VirtualDisk { disk_guid: w.disk_guid.clone(), esp_part_uuid: esp.part_uuid.clone(), windows_part_uuid: w.part_uuid.clone(), windows_sectors: w.size / 512 })
+        }
+    }
+    match host.distro {
+        .Some(d) => files.push(guests_file(d.guests_conf()))
+        .None => notes.push("Stop Windows before shutting Linux down; this distro's libvirt-guests is not configured.")
+    }
+    let member_of = words(text("id", ["-nG", host.user.clone()]) ?? "")
+    let groups: Vec<str> = []
+    for g in ["libvirt", "kvm"] { if !holds(member_of, g) { groups.push(g.clone()) } }
+    let root = RootPlan { user: host.user.clone(), distro: host.distro, packages: needed_packages(host)?, groups, files, virtual_disk, gpu_kernel, boot_profile }
+    root.validate()?
+    Plan { config, domain_xml, root, plugin: choices.plugin, notes }
+}
+
+/// Debian's module list is edited in place, so anything but a missing file must stop setup.
+fn current_modules() -> str needs { std.sys.Fs } fails { Problem } {
+    if !exists(INITRAMFS_MODULES) { return "" }
+    std.sys.Fs.read_text(INITRAMFS_MODULES) catch { _ => fail problem("Could not preserve the initramfs module list") }
+}
+
+test "Windows gets the fast cores only when there are enough" {
+    let host = HostFacts { cpus: [], performance_cpus: [0, 1, 2, 3, 4, 5], efficiency_cpus: [6, 7], threads_per_core: 2, memory_mib: 0, iommu_enabled: true, iommu_flag: "", boot_profile: .None, limine_kernel: .None
+        refresh_hz: "60", user: "a", omarchy: false, distro: .None, missing: [] }
+    assert pins(host, 4) == ([2, 3, 4, 5], [6, 7])
+    assert pins(host, 8) == ([], [])
+}

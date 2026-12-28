@@ -1,0 +1,42 @@
+/// Choosing which boot entry Linux starts next.
+namespace ws
+
+/// A tagged one-time entry (`grub:id`, `systemd-boot:id`) or a Limine title; neither can smuggle in an option.
+pub fn valid_entry(entry: str) -> bool {
+    let parts = entry.split(":")
+    if parts.len() > 1 { return parts.len() == 2 && (parts[0] == "grub" || parts[0] == "systemd-boot") && safe_name(parts[1]) }
+    only(entry, " /._-()")
+}
+
+/// Root side of `ws reboot`.
+pub fn reboot_into(entry: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    if !valid_entry(entry) { fail Problem { text: "Invalid boot entry: $entry" } }
+    if after(entry, "systemd-boot:") is .Some(id) { let _ = text("systemctl", ["reboot", "--boot-loader-entry=$id"])?; return }
+    if after(entry, "grub:") is .Some(id) { let _ = text(if has_command("grub-reboot") { "grub-reboot" } else { "grub2-reboot" }, [id.clone()])? }
+    else {
+        let path = "/boot/limine.conf"
+        let current = std.sys.Fs.read_text(path) catch { _ => fail problem("Limine configuration is missing at /boot/limine.conf.") }
+        std.sys.write_text(path, with_default_entry(current, entry)) catch { e => fail io_problem("Could not write $path", e) }
+        if line_after(std.sys.Fs.read_text(path) ?? "", "default_entry: ") != .Some(entry.clone()) { fail Problem { text: "Could not select the boot entry $entry." } }
+    }
+    let _ = text("systemctl", ["reboot"])?
+}
+
+fn with_default_entry(config: str, entry: str) -> str {
+    let out: Vec<str> = []
+    let found = false
+    for line in std.text.lines(config) {
+        if line.starts_with("default_entry:") { found = true; out.push("default_entry: $entry") } else { out.push(line.clone()) }
+    }
+    "${if found { "" } else { "default_entry: $entry\n" }}${std.text.join(out, "\n")}\n"
+}
+
+test "the default entry is replaced or added" {
+    assert with_default_entry("timeout: 3\ndefault_entry: A/b\n", "C/d") == "timeout: 3\ndefault_entry: C/d\n"
+    assert with_default_entry("timeout: 3\n", "C/d") == "default_entry: C/d\ntimeout: 3\n"
+}
+
+test "a boot entry cannot carry options or paths into a root command" {
+    for good in ["Omarchy/window-side-gpu", "grub:window-side-gpu", "systemd-boot:window-side-gpu.conf"] { assert valid_entry(good) }
+    for bad in ["A/b; rm -rf /", "grub:--help", "grub:../../etc/shadow", "other:entry", "grub:a:b", "a\nb", ""] { assert !valid_entry(bad) }
+}

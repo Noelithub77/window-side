@@ -18,3 +18,28 @@ pub fn json_from(program: str, args: [str]) -> Option<std.json.Value> needs { st
     let printed = text(program, args) catch { Problem { .. } => return .None }
     .Some(std.json.Value.parse(printed) catch { std.json.Bad { .. } => return .None })
 }
+
+/// The same document with every object's keys in order, two spaces deep.
+pub fn sorted_json(raw: str) -> str {
+    let doc = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return raw.clone() }
+    std.json.format_pretty(sorted(doc)) catch { std.json.Bad { .. } => raw.clone() }
+}
+
+fn sorted(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, values } => {
+            let order: Vec<(str, u64)> = []
+            for i in 0..keys.len() { order.push((keys[i].clone(), i)) }
+            order.sort()
+            let parts: Vec<str> = []
+            for (key, i) in order { parts.push("${std.json.encode(key)}:${sorted(values[i])}") }
+            "{${std.text.join(parts, ",")}}"
+        }
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(sorted(items[i])) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        _ => v.encode()
+    }
+}

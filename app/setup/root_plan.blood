@@ -1,0 +1,74 @@
+/// What the root side of setup is asked to do, and the checks that keep it to that.
+namespace ws
+
+const ESP_START: u64 = 2048
+const ESP_SECTORS: u64 = 532480
+/// The generated start of the virtual disk: its partition table and boot partition.
+pub const HEADER_SECTORS: u64 = 534528
+pub const FOOTER_SECTORS: u64 = 2048
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct VirtualDisk { disk_guid: str, esp_part_uuid: str, windows_part_uuid: str, windows_sectors: u64 }
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct RootPlan {
+    user: str
+    distro: Option<Distro>
+    packages: Vec<str>
+    groups: Vec<str>
+    files: Vec<SystemFile>
+    virtual_disk: Option<VirtualDisk>
+    /// Kernel package whose image gets a GPU twin in Limine.
+    gpu_kernel: Option<str>
+    boot_profile: Option<RunningBoot>
+}
+
+/// Rejects anything outside what setup can legitimately ask for.
+pub fn RootPlan.validate(p: RootPlan) fails { Problem } {
+    for f in p.files {
+        if !allowed_path(f.path, p.boot_profile) { fail Problem { text: "Refusing to write ${f.path}" } }
+        if f.mode != 0o644 && f.mode != 0o755 { fail problem("Invalid system file mode") }
+    }
+    if p.boot_profile is .Some(boot) {
+        check_boot(boot)?
+        if (p.gpu_kernel is .Some(_)) != (boot.loader is .Limine) { fail problem("Inconsistent boot profile") }
+    }
+    for package in p.packages {
+        let known = match p.distro { .Some(d) => d.knows(package), .None => false }
+        if !known { fail Problem { text: "Refusing to install $package" } }
+    }
+    for group in p.groups { if group != "libvirt" && group != "kvm" { fail Problem { text: "Refusing to add the user to $group" } } }
+    let kernel_ok = match p.gpu_kernel { .Some(k) => safe_name(k), .None => true }
+    if !safe_name(p.user) || !kernel_ok { fail problem("Invalid user or kernel name") }
+    if p.virtual_disk is .Some(d) {
+        if !is_guid(d.disk_guid) || !is_guid(d.esp_part_uuid) || !is_guid(d.windows_part_uuid) { fail problem("Invalid partition identifiers") }
+    }
+}
+
+fn is_guid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for b in std.bytes.of_str(s) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == '-') { return false } }
+    true
+}
+
+fn sample_plan() -> RootPlan {
+    RootPlan { user: "noel", distro: .Some(.Arch), packages: ["libvirt"], groups: ["libvirt"], files: [plain(TMPFILES_CONF, "")], virtual_disk: .None, gpu_kernel: .Some("linux-omarchy"), boot_profile: .None }
+}
+
+fn refused(p: RootPlan) -> bool { try { p.validate()?; false } catch { Problem { .. } => true } }
+
+test "the root side refuses files, packages, groups and names setup never asks for" {
+    let good = sample_plan()
+    assert !refused(good)
+    assert refused(RootPlan { files: [plain("/etc/sudoers", "")], ..good.clone() })
+    assert refused(RootPlan { files: [SystemFile { path: TMPFILES_CONF, contents: "", mode: 0o4755 }], ..good.clone() })
+    assert refused(RootPlan { packages: ["evil"], ..good.clone() })
+    // Known, but for another family.
+    assert refused(RootPlan { packages: ["qemu-system-x86"], ..good.clone() }) && !refused(RootPlan { distro: .Some(.Debian), packages: ["qemu-system-x86"], ..good.clone() })
+    assert refused(RootPlan { distro: .None, ..good.clone() })
+    assert refused(RootPlan { groups: ["wheel"], ..good.clone() })
+    assert refused(RootPlan { user: "x; rm", ..good.clone() }) && refused(RootPlan { user: "-x", ..good.clone() })
+    assert refused(RootPlan { virtual_disk: .Some(VirtualDisk { disk_guid: "x\nstart=0", esp_part_uuid: "", windows_part_uuid: "", windows_sectors: 1 }), ..good })
+}

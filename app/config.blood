@@ -113,6 +113,38 @@ pub fn Config.host_device(c: Config) -> str {
     match c.disk.mode { .Whole => c.disk_link(), .Partition => "/dev/disk/by-partuuid/${c.disk.id}" }
 }
 
+/// Value checks the types alone cannot express.
+pub fn Config.validate(c: Config) fails { Problem } {
+    if !only(c.vm.name, "._-") { fail problem("vm.name may use letters, digits, '.', '_' and '-'") }
+    if c.vm.memory_mib < 2048 { fail problem("vm.memory_mib must be at least 2048") }
+    if c.vm.vcpus < 2 { fail problem("vm.vcpus must be at least 2") }
+    if c.disk.id == "" || c.disk.windows_partition_uuid == "" { fail problem("disk.id and disk.windows_partition_uuid are required") }
+    if c.windows.user.trim() == "" { fail problem("windows.user is required") }
+    if (std.num.parse_f64(c.windows.refresh_hz) ?? 0.0) <= 0.0 { fail problem("windows.refresh_hz must be a positive number, e.g. \"60\" or \"165.003\"") }
+    if !valid_entry(c.boot.normal_entry) { fail problem("boot.normal_entry is not a valid boot entry") }
+    if !valid_entry(c.boot.gpu_entry) { fail problem("boot.gpu_entry is not a valid boot entry") }
+    if c.gpu is .Some(gpu) {
+        for address in gpu.functions() { if !valid_pci_address(address) { fail Problem { text: "$address is not a PCI address like 0000:01:00.0" } } }
+    }
+}
+
+/// The file's text: keys sorted, with the hint that tells editors where its schema is.
+pub fn Config.to_file(c: Config) -> str { "${sorted_json(std.json.encode(Config { schema: .Some("./config.schema.json"), ..c.clone() }))}\n" }
+
+/// Validates, then replaces the file in one step, beside a current schema.
+pub fn Config.save(c: Config) needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    c.validate()?
+    let folder = config_dir()
+    std.sys.Fs.make_dir_all(folder) catch { e => fail io_problem("Could not create $folder", e) }
+    save_text("$folder/config.schema.json", CONFIG_SCHEMA)?
+    save_text(config_path(), c.to_file())?
+}
+
+/// Replaces a file in one step and flushes it, so readers never see half of it, even after a power cut.
+pub fn save_text(path: str, contents: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.write_durable(path, std.bytes.of_str(contents), .Ordered) catch { e => fail io_problem("Could not save $path", e) }
+}
+
 const MINIMAL: str = r#"{"$schema": "./config.schema.json", "vm": {"name": "window-side", "memory_mib": 16384, "vcpus": 8},
     "disk": {"id": "nvme-eui.1", "windows_partition_uuid": "ABCD"}, "windows": {"user": "Noel", "refresh_hz": "60"}}"#
 
@@ -128,4 +160,15 @@ test "an unknown key is refused instead of silently ignored" {
     let refused = false
     let _ = Config.parse(MINIMAL.replace("\"vcpus\"", "\"surprise\": 1, \"vcpus\"")) catch { Problem { .. } => { refused = true; return } }
     assert refused
+}
+
+test "saving keeps every value and refuses ones that would break a start" {
+    let c = Config.parse(MINIMAL)?
+    c.gpu = .Some(GpuConfig { address: "0000:01:00.0", ids: ["10de:28a0"] })
+    assert c.to_file().starts_with("{\n  \"$$schema\": \"./config.schema.json\",\n  \"boot\": {")
+    assert Config.parse(c.to_file())? == c
+    c.validate()?
+    let refused = [Config { gpu: .Some(GpuConfig { address: "1:0", ids: [] }), ..c.clone() }, Config { windows: WindowsConfig { user: "a", refresh_hz: "fast" }, ..c.clone() }
+        Config { boot: BootConfig { gpu_entry: "a; reboot" }, ..c.clone() }]
+    for bad in refused { assert (try { bad.validate()?; true } catch { Problem { .. } => false }) == false }
 }
