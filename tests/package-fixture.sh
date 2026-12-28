@@ -15,7 +15,7 @@ if [[ "$*" == *--install ]]; then
     fedora) manager=dnf ;;
     *) echo 'Unsupported fixture distro' >&2; exit 2 ;;
   esac
-  # The real package lists and installer flags are tested in Rust, not copied here.
+  # The real package lists and installer flags are tested in Blood, not copied here.
   "${WS_INSTALL_PRIVILEGE:-pkexec}" "$manager" fixture-package
 fi
 printf '{"environment":"local-packages","distro":"%s","missing":[],"status":"ready"}\n' "$WS_INSTALL_FAMILY"

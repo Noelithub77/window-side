@@ -52,7 +52,7 @@ user = "tester"
 refresh_hz = "60"
 provisioned = false
 CONFIG
-binary="${WS_TEST_BINARY:-$root/target/debug/ws}"
+binary="${WS_TEST_BINARY:-$root/target/ws}"
 status() { "$binary" setup first-boot status; }
 config="$fixture/config/window-side/config.json"
 # The first read migrates the legacy TOML config to JSON beside its schema.

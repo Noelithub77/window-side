@@ -11,7 +11,7 @@ Usage: ./ops looking-glass:<build|test|install|status>
 Build the vendored Looking Glass client; no source download or submodule step.
 build    Build the native viewer into target/libexec/window-side/.
 test     Build and run input regression tests without a desktop.
-install  Build the viewer and install it with target/debug/ws through the
+install  Build the viewer and install it with target/ws through the
          regular Window Side installer; run ./ops build first.
 status   Report source, build and viewer paths without building.
 
@@ -63,7 +63,7 @@ else
   trap - EXIT
 fi
 if [[ "$action" == install ]]; then
-  app="$root/target/debug/ws"
+  app="$root/target/ws"
   [[ -x "$app" ]] || { echo 'Build Window Side with ./ops build before installing' >&2; exit 1; }
   exec bash "$root/install.sh" --binary "$app" --viewer "$viewer" --no-plugin
 else

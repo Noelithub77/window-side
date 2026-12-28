@@ -70,6 +70,7 @@ rm "$fixture/bin/ldd"
 for source in "$root"/icons/hicolor/*/apps/window-side.*; do
   cmp "$source" "$prefix/share/icons/${source#"$root/icons/"}"
 done
+for source in "$root"/app/assets/fonts/*; do cmp "$source" "$prefix/share/window-side/fonts/${source##*/}"; done
 grep -Fxq 'Icon=window-side' "$prefix/share/applications/window-side.desktop"
 desktop-file-validate "$prefix/share/applications/window-side.desktop"
 grep -Fxq "Exec=\"$prefix/bin/ws\" launch" "$prefix/share/applications/window-side.desktop"

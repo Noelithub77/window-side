@@ -4,7 +4,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 cd "$root"
 # Commands that take no arguments would otherwise ignore --help and run.
 case "${1:-}" in
-  ui:dev|looking-glass:*|gui:*|site:deploy|icons|icons:check|ci:run|release:package|aur:prepare|dev) ;;
+  looking-glass:*|gui:*|site:deploy|icons|icons:check|ci:run|release:package|aur:prepare|dev) ;;
   *) [[ "${2:-}" != --help && "${2:-}" != -h ]] || set -- --help ;;
 esac
 case "${1:---help}" in
@@ -12,12 +12,6 @@ case "${1:---help}" in
     cat <<'HELP'
 Usage: ./ops <command>
 
-  ui:dev [--window]     Vite on 5199; --window opens Tauri only inside OmaBox
-  ui:check              Typecheck, strict oxlint and build
-  ui:bindings           Generate command/type bindings from Rust
-  ui:bindings:check     Reject stale bindings
-  ui:test               Chromium interaction tests against the Vite build
-  gui:smoke --output DIR  Real WebKitGTK fixture smoke in OmaBox
   site:dev              Landing page dev server on 4310 (site/)
   site:check            Landing page typecheck, strict oxlint and build
   site:preview          Serve the landing page build on 4311
@@ -25,43 +19,37 @@ Usage: ./ops <command>
   icons                 Regenerate tracked icons with rsvg-convert (dev only)
   icons:check           Reject stale generated icons
   disk:integration --preview|--apply  Guard and repair Dolphin mounts of Windows (Arch)
-  check                 Run unit tests, Clippy and CLI/installer fixtures; no VM or desktop actions
+  check                 Types, lint, unit tests, build and CLI/installer fixtures; no VM or desktop actions
   looking-glass:build   Build the vendored app-owned viewer
   looking-glass:test    Run client input regression tests with synthetic support
   looking-glass:install Build and install the private viewer; no viewer restart
   looking-glass:status  Show the vendored source, build and viewer paths
-  check:release         Run those checks against the optimized release
-  ci:run [--release]    Dispatch CI on main and watch it; --release warms the release cache
+  ci:run                Dispatch CI on main and watch it
   test:install          Check installer changes inside a temporary prefix
-  release:build         Build the optimized ws binary with the locked dependencies
-  deploy:local          Release-build, install into ~/.local and link the Omarchy panel to this checkout
+  release:build         Build ws and its viewer
+  deploy:local          Build, install into ~/.local and link the Omarchy panel to this checkout
   plugin:link           Point ~/.config/omarchy/plugins/noel.window-side at assets/plugin and reload it
   plugin:test           Omarchy panel regression in OmaBox with a mocked ws
   release:package --output DIR  Archive the release binary, installer and checksums
   aur:prepare --source-archive FILE --output DIR  Generate checksummed AUR metadata
   test:first-boot        Check readiness and rollback with a fake guest
   guest:check            Read-only script/guard/driver checks in the running QEMU guest
-  build                 Build the native ws binary with the existing Cargo cache
+  build                 Build target/ws with the pinned Blood toolchain
+  assets                Bundle guest scripts, skills and the panel into app/ after editing them
   dev                   Build and replace this checkout's development app
-  gui:test --output DIR Check onboarding, setup, overview and settings in OmaBox
-  gui:perf --output DIR  Page-switch frame timing in WebKitGTK inside OmaBox
+  gui:smoke [--binary FILE] --output DIR  Open and photograph every screen in OmaBox
+  gui:perf --output DIR  Opening time, idle processor use and memory in OmaBox
   gui:tray --output DIR  Check tray, window close/reopen and single-instance behavior in OmaBox
-  gui:installed --binary FILE --output DIR  Open an installed binary in a fresh OmaBox HOME
 
-The GUI test uses synthetic hardware in a fresh HOME, no guest disk or credentials.
-DIR must be a new absolute directory. Requires built target/debug/ws, omabox,
-jq and a built UI. Chromium interaction tests use Playwright. It never launches or restarts the live desktop.
+GUI checks use synthetic hardware in a fresh HOME, no guest disk or credentials.
+DIR must be a new absolute directory. They need ./ops build first, omabox and jq,
+and never launch or restart the live desktop.
 HELP
     ;;
-  ui:dev) shift; exec bash "$root/scripts/ui-dev.sh" "$@" ;;
   looking-glass:build|looking-glass:test|looking-glass:install|looking-glass:status)
     action=${1#looking-glass:}; shift
     exec bash "$root/scripts/looking-glass.sh" "$action" "$@"
     ;;
-  ui:check) pnpm -C ui typecheck; pnpm -C ui lint; exec pnpm -C ui build ;;
-  ui:bindings) WS_UPDATE_BINDINGS=1 exec cargo test -j 2 app::bindings::tests::export_bindings ;;
-  ui:bindings:check) exec cargo test -j 2 app::bindings::tests::export_bindings ;;
-  ui:test) exec pnpm -C ui exec playwright test ;;
   gui:perf) shift; exec bash "$root/scripts/gui-perf.sh" "$@" ;;
   gui:smoke) shift; exec bash "$root/scripts/gui-smoke.sh" "$@" ;;
   site:dev) exec pnpm -C site dev ;;
@@ -71,40 +59,14 @@ HELP
   icons) shift; exec bash "$root/scripts/icons.sh" "$@" ;;
   icons:check) shift; exec bash "$root/scripts/icons.sh" check "$@" ;;
   disk:integration) shift; exec bash "$root/scripts/disk-integration.sh" "$@" ;;
-  check)
-    python3 "$root/tests/ntfs-mount.py"
-    "$root/ops" looking-glass:test
-    "$root/ops" icons:check
-    "$root/ops" ui:check
-    cargo test -j 2
-    cargo clippy -j 2 --all-targets -- -D warnings
-    cargo build -j 2
-    bash "$root/tests/first-boot.sh"
-    bash "$root/tests/packages.sh"
-    bash "$root/tests/icon-packaging.sh"
-    bash "$root/tests/bootstrap.sh"
-    exec bash "$root/tests/install.sh"
-    ;;
-  check:release)
-    python3 "$root/tests/ntfs-mount.py"
-    "$root/ops" looking-glass:test
-    "$root/ops" icons:check
-    "$root/ops" ui:check
-    cargo test --release --locked -j 2
-    cargo clippy --release --locked -j 2 --all-targets -- -D warnings
-    cargo build --release --locked -j 2
-    WS_TEST_BINARY="$root/target/release/ws" bash "$root/tests/first-boot.sh"
-    WS_TEST_BINARY="$root/target/release/ws" bash "$root/tests/packages.sh"
-    bash "$root/tests/icon-packaging.sh"
-    bash "$root/tests/bootstrap.sh"
-    exec bash "$root/tests/install.sh"
-    ;;
+  check) exec bash "$root/scripts/check.sh" ;;
+  assets) exec node "$root/scripts/assets.mjs" ;;
   ci:run) shift; exec bash "$root/scripts/ci-run.sh" "$@" ;;
   test:install) exec bash "$root/tests/install.sh" ;;
-  release:build) "$root/ops" looking-glass:build; pnpm -C ui install --frozen-lockfile; pnpm -C ui build; exec cargo build --release --locked -j 2 ;;
+  release:build) bash "$root/scripts/looking-glass.sh" build; exec bash "$root/scripts/blood.sh" build ;;
   deploy:local)
     "$root/ops" release:build
-    "$root/install.sh" --binary "$root/target/release/ws" --no-plugin
+    "$root/install.sh" --binary "$root/target/ws" --no-plugin
     if command -v omarchy >/dev/null; then exec "$root/ops" plugin:link; fi
     ;;
   plugin:link) exec bash "$root/scripts/plugin-link.sh" ;;
@@ -113,10 +75,8 @@ HELP
   aur:prepare) shift; exec bash "$root/scripts/prepare-aur.sh" "$@" ;;
   test:first-boot) exec bash "$root/tests/first-boot.sh" ;;
   guest:check) exec bash "$root/tests/guest-check.sh" ;;
-  build) "$root/ops" looking-glass:build; pnpm -C ui build; exec cargo build -j 2 ;;
+  build) exec bash "$root/scripts/blood.sh" build ;;
   dev) shift; exec "$root/scripts/dev.sh" "$@" ;;
-  gui:test) shift; exec "$root/scripts/gui-test.sh" "$@" ;;
   gui:tray) shift; exec bash "$root/scripts/tray-test.sh" "$@" ;;
-  gui:installed) shift; exec "$root/scripts/installed-gui-test.sh" "$@" ;;
   *) echo 'Use ./ops --help' >&2; exit 2 ;;
 esac

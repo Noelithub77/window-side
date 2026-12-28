@@ -4,7 +4,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 source_root="$fixture/source"
-mkdir -p "$source_root/target/release" "$source_root/scripts" "$source_root/packaging" "$fixture/bin"
+mkdir -p "$source_root/target" "$source_root/app/assets" "$source_root/scripts" "$source_root/packaging" "$fixture/bin"
 mkdir -p "$source_root/target/libexec/window-side" "$source_root/third_party/looking-glass"
 cp "$root/third_party/looking-glass/LICENSE" "$root/third_party/looking-glass/README.window-side.md" "$source_root/third_party/looking-glass/"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$source_root/target/libexec/window-side/window-side-viewer"
@@ -14,8 +14,9 @@ cp "$root/scripts/package-release.sh" "$root/scripts/system-deps.sh" "$source_ro
 cp "$root/packaging/window-side.desktop" "$root/packaging/window-side-viewer.desktop" "$source_root/packaging/"
 cp -R "$root/icons" "$source_root/"
 cp -R "$root/docs" "$source_root/"
-printf '#!/usr/bin/env bash\nprintf "ws 0.1.0\\n"\n' > "$source_root/target/release/ws"
-chmod +x "$source_root/target/release/ws"
+cp -R "$root/app/assets/fonts" "$source_root/app/assets/"
+printf '#!/usr/bin/env bash\nprintf "ws 0.1.0\\n"\n' > "$source_root/target/ws"
+chmod +x "$source_root/target/ws"
 git -C "$source_root" init -q
 git -C "$source_root" add .
 git -C "$source_root" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'Packaging fixture'
@@ -41,6 +42,8 @@ export PATH="$fixture/bin:$PATH" WS_ICON_CACHE_LOG="$fixture/cache.log"
   cd "$fixture/aur"
   package
 )
+diff -qr "$root/app/assets/fonts" "$fixture/window-side-0.1.0-linux-x86_64/app/assets/fonts"
+diff -qr "$root/app/assets/fonts" "$fixture/package/usr/share/window-side/fonts"
 diff -qr "$root/icons/hicolor" "$fixture/package/usr/share/icons/hicolor"
 cmp "$source_root/target/libexec/window-side/window-side-viewer" "$fixture/package/usr/libexec/window-side/window-side-viewer"
 grep -Fxq -- "-f -t $fixture/package/usr/share/icons/hicolor" "$fixture/cache.log"

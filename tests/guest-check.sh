@@ -53,4 +53,4 @@ $guest = & ([scriptblock]::Create($readiness)) | ConvertFrom-Json
   ConvertTo-Json -Depth 5 -Compress
 PS
 } > "$script"
-"$root/target/debug/ws" exec --file "$script" --timeout 120 --json
+"$root/target/ws" exec --file "$script" --timeout 120 --json

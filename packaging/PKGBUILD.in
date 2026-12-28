@@ -6,48 +6,61 @@ pkgdesc='Use your dual-boot Windows installation as a headless KVM guest'
 arch=('x86_64')
 url='https://github.com/Noelithub77/window-side'
 license=('GPL-2.0-or-later')
-depends=('glibc' 'gcc-libs' 'webkit2gtk-4.1' 'gtk3' 'openssl'
-         'wayland' 'vulkan-icd-loader' 'libvirt' 'qemu-base' 'swtpm' 'dnsmasq'
+depends=('glibc' 'gcc-libs' 'wayland' 'libxcb' 'harfbuzz' 'freetype2'
+         'vulkan-icd-loader' 'vulkan-driver' 'libvirt' 'qemu-base' 'swtpm' 'dnsmasq'
          'edk2-ovmf' 'virt-viewer' 'libsecret' 'libisoburn' 'libarchive' 'udisks2'
          'dosfstools' 'device-mapper' 'pciutils' 'polkit' 'curl' 'openssh'
          'fontconfig' 'fuse3' 'libdecor' 'libxi' 'libxss' 'libxinerama'
          'libxcursor' 'libxpresent' 'libxfixes' 'libxrandr' 'libxkbcommon'
          'libglvnd' 'nettle' 'libusbredir' 'libpulse' 'libpipewire'
          'libsamplerate' 'libunwind' 'elfutils' 'ttf-dejavu')
-makedepends=('rust' 'base-devel' 'pkgconf' 'nodejs' 'pnpm' 'cmake' 'wayland-protocols' 'spice-protocol' 'python')
-checkdepends=('jq' 'ripgrep' 'desktop-file-utils')
+makedepends=('base-devel' 'clang' 'git' 'pkgconf' 'cmake' 'wayland-protocols' 'spice-protocol' 'python')
+checkdepends=('jq' 'ripgrep' 'desktop-file-utils' 'bubblewrap')
 optdepends=('hyprland: focus the existing Windows viewer')
 conflicts=('ws')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# Generated from the reviewed tag archive by ./ops aur:prepare.
-sha256sums=('@SHA256@')
+options=('!strip')
+_blood=0.0.25
+_wgpu=v29.0.1.1
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        "https://github.com/anomalyco/blood/releases/download/v$_blood/blood-$_blood-linux-x86_64.tar.gz"
+        "wgpu-$_wgpu.zip::https://github.com/gfx-rs/wgpu-native/releases/download/$_wgpu/wgpu-linux-x86_64-release.zip")
+noextract=("blood-$_blood-linux-x86_64.tar.gz" "wgpu-$_wgpu.zip")
+# The first is generated from the reviewed tag archive by ./ops aur:prepare.
+sha256sums=('@SHA256@'
+            '0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84'
+            '95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a')
 
 prepare() {
+  mkdir -p blood "$pkgname-$pkgver/third_party/blood-ui/wgpu/lib"
+  tar -xzf "blood-$_blood-linux-x86_64.tar.gz" -C blood
+  bsdtar -xOf "wgpu-$_wgpu.zip" lib/libwgpu_native.a > "$pkgname-$pkgver/third_party/blood-ui/wgpu/lib/libwgpu_native.a"
+  # Blood's own packages, pinned by commit and hash in package.lock.
   cd "$pkgname-$pkgver"
-  cargo fetch --locked --target x86_64-unknown-linux-gnu
-  pnpm -C ui install --frozen-lockfile
+  PATH="$srcdir/blood:$PATH" blood pkg fetch
 }
 
 build() {
+  export PATH="$srcdir/blood:$PATH"
   cd "$pkgname-$pkgver"
-  pnpm -C ui build
   bash scripts/looking-glass.sh build
-  cargo build --release --frozen -j 2
+  bash scripts/blood.sh build
 }
 
 check() {
+  export PATH="$srcdir/blood:$PATH"
   cd "$pkgname-$pkgver"
-  cargo test --release --frozen -j 2
-  WS_TEST_BINARY="$PWD/target/release/ws" bash tests/first-boot.sh
+  bash scripts/blood.sh test
+  bash tests/first-boot.sh
   bash tests/install.sh
 }
 
 package() {
   cd "$pkgname-$pkgver"
-  install -Dm755 target/release/ws "$pkgdir/usr/bin/ws"
+  install -Dm755 target/ws "$pkgdir/usr/bin/ws"
   install -Dm755 target/libexec/window-side/window-side-viewer "$pkgdir/usr/libexec/window-side/window-side-viewer"
   install -Dm644 packaging/window-side.desktop "$pkgdir/usr/share/applications/window-side.desktop"
   install -Dm644 packaging/window-side-viewer.desktop "$pkgdir/usr/share/applications/window-side-viewer.desktop"
+  install -Dm644 -t "$pkgdir/usr/share/window-side/fonts" app/assets/fonts/*
   mkdir -p "$pkgdir/usr/share/icons"
   cp -R icons/hicolor "$pkgdir/usr/share/icons/"
   if command -v gtk-update-icon-cache >/dev/null; then

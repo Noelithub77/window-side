@@ -2,7 +2,7 @@
 # Every package manager and privilege program is fake and unreachable outside this PATH.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-binary="${WS_TEST_BINARY:-$root/target/debug/ws}"
+binary="${WS_TEST_BINARY:-$root/target/ws}"
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture/bin" "$fixture/home"

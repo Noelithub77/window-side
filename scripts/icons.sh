@@ -21,13 +21,12 @@ trap 'rm -rf -- "$stage"' EXIT
 for size in 16 22 24 32 48 64 128 256 512; do
   directory="$stage/hicolor/${size}x${size}/apps"
   mkdir -p "$directory"
-  # Tauri requires RGBA even when the artwork is fully opaque.
+  # The tray reads these as RGBA pixels, even though the artwork is opaque.
   rsvg-convert --width "$size" --height "$size" "$root/icons/source/window-side.svg" |
     magick png:- -strip "PNG32:$directory/window-side.png"
 done
 mkdir -p "$stage/hicolor/scalable/apps"
 cp "$root/icons/source/window-side.svg" "$stage/hicolor/scalable/apps/window-side.svg"
-cp "$stage/hicolor/512x512/apps/window-side.png" "$stage/icon.png"
 # The viewer's splash draws its own background, so its logo is the tiles alone,
 # cropped to them. nanosvg renders it; keep the source to plain shapes and gradients.
 viewer="$stage/looking-glass"
@@ -54,7 +53,6 @@ grep -q 'viewBox="224 224 576 576"' "$viewer/window-side-logo.svg" && ! grep -q 
 } > "$viewer/icondata.h"
 if [[ "$mode" == check ]]; then
   diff -qr "$stage/hicolor" "$root/icons/hicolor"
-  cmp "$stage/icon.png" "$root/icons/icon.png"
   for file in window-side-logo.svg icondata.h; do cmp "$viewer/$file" "$root/third_party/looking-glass/resources/$file"; done
   echo 'Generated icons match the SVG sources'
 else

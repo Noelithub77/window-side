@@ -7,7 +7,7 @@ case "${1:---help}" in
   *) echo 'Expected --preview or --apply' >&2; exit 2 ;;
 esac
 [[ $(readlink -f /sbin) == /usr/bin ]] || { echo 'This helper installer currently supports merged /usr/bin hosts only.' >&2; exit 1; }
-binary="$root/target/debug/ws"
+binary="$root/target/ws"
 [[ -x $binary ]] || { echo 'Run ./ops build first.' >&2; exit 1; }
 if [[ -e /usr/bin/mount.ntfs3 ]] && ! grep -q 'Installed by ops disk:integration' /usr/bin/mount.ntfs3; then
   echo 'Refusing to replace an NTFS helper owned by another installer.' >&2; exit 1

@@ -5,8 +5,8 @@ cd "$root"
 case "${1:-}" in
   --help|-h)
     echo 'Usage: ./ops dev'
-    echo 'Build with two jobs, then replace this checkout’s previous dev app.'
-    echo 'Re-run after edits; Rust does not hot-reload. Build failures keep the old app running.'
+    echo 'Build, then replace this checkout’s previous dev app.'
+    echo 'Re-run after edits. Build failures keep the old app running.'
     exit 0 ;;
   '') ;;
   *) echo 'Use ./ops dev [--help]' >&2; exit 2 ;;
@@ -18,11 +18,9 @@ fi
 mkdir -p "$root/target"
 exec 9>"$root/target/dev.lock"
 flock 9
-# Use a predictable checkout-local binary even when the shell sets a target directory.
 bash "$root/scripts/looking-glass.sh" build
-pnpm -C ui build
-cargo build --locked --jobs 2 --bin ws --target-dir "$root/target"
-binary="$root/target/debug/ws"
+bash "$root/scripts/blood.sh" build
+binary="$root/target/ws"
 pid_file="$root/target/dev.pid"
 matches() {
   local executable

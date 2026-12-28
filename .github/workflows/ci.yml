@@ -1,12 +1,7 @@
 name: CI
-run-name: ${{ github.ref_type == 'tag' && 'Draft release' || (inputs.release && 'Release cache' || 'Debug checks') }}
+run-name: ${{ github.ref_type == 'tag' && 'Draft release' || 'Checks' }}
 on:
   workflow_dispatch:
-    inputs:
-      release:
-        description: Build the optimized release and warm its cache
-        type: boolean
-        default: false
   push:
     tags: ['v*']
 permissions:
@@ -14,10 +9,45 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
+env:
+  BLOOD: 0.0.25
+  BLOOD_SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
 jobs:
+  # A program runs only on the glibc it was linked against or newer, so the released ws is built on the oldest supported one.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && bash scripts/system-deps.sh --build --install
+      - &blood
+        name: Install the pinned Blood toolchain
+        run: |
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz" -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum --check
+          mkdir -p "$HOME/blood" && tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$HOME/blood"
+          echo "$HOME/blood" >> "$GITHUB_PATH"
+      - run: bash scripts/blood.sh build
+      - name: Refuse a newer glibc than 2.39
+        run: |
+          target/ws --version
+          newest=$(objdump -T target/ws | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
+          echo "$newest"; test "$(printf '%s\n' GLIBC_2.39 "$newest" | sort -V | tail -1)" = GLIBC_2.39
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ws
+          path: target/ws
+          if-no-files-found: error
+          retention-days: 1
   check:
+    needs: build
     runs-on: ubuntu-latest
-    container: archlinux:base-devel
+    container:
+      image: archlinux:base-devel
+      # The root-side checks run as a pretend root in bubblewrap.
+      options: --privileged
     timeout-minutes: 45
     steps:
       - name: Select weekly package cache
@@ -32,7 +62,7 @@ jobs:
           restore-keys: arch-pacman-
       - name: Install build and fixture tools
         run: |
-          pacman -Syu --noconfirm --needed git rust pkgconf webkit2gtk-4.1 gtk3 openssl nodejs pnpm jq ripgrep desktop-file-utils librsvg imagemagick cmake python fontconfig fuse3 libdecor libxi libxss libxinerama libxcursor libxpresent libxfixes libxrandr libxkbcommon libglvnd nettle libusbredir libpulse libpipewire libsamplerate libunwind elfutils wayland-protocols spice-protocol
+          pacman -Syu --noconfirm --needed git clang pkgconf unzip nodejs jq ripgrep bubblewrap desktop-file-utils librsvg imagemagick cmake python harfbuzz freetype2 libxcb fontconfig fuse3 libdecor libxi libxss libxinerama libxcursor libxpresent libxfixes libxrandr libxkbcommon libglvnd nettle libusbredir libpulse libpipewire libsamplerate libunwind elfutils wayland-protocols spice-protocol vulkan-icd-loader
           pacman -Sc --noconfirm
       - name: Save installed pacman packages
         if: github.ref_type != 'tag' && steps.pacman.outputs.cache-hit != 'true'
@@ -45,46 +75,24 @@ jobs:
           persist-credentials: false
       - name: Trust the container checkout for shell steps
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Locate pnpm store
-        id: pnpm
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - name: Restore pnpm store
-        id: pnpm-cache
-        uses: actions/cache/restore@v6
+      - *blood
+      - run: ./ops check
+      - uses: actions/download-artifact@v8
         with:
-          path: ${{ steps.pnpm.outputs.path }}
-          key: arch-pnpm-${{ hashFiles('ui/pnpm-lock.yaml') }}
-          restore-keys: arch-pnpm-
-      - run: pnpm -C ui install --frozen-lockfile
-      - name: Save pnpm store
-        if: github.ref_type != 'tag' && steps.pnpm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ steps.pnpm.outputs.path }}
-          key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: arch-${{ (github.ref_type == 'tag' || inputs.release) && 'release' || 'debug' }}
-          cache-workspace-crates: true
-          cache-on-failure: true
-          save-if: ${{ github.ref_type != 'tag' }}
-      - name: Check the selected profile
-        env:
-          RELEASE: ${{ github.ref_type == 'tag' || inputs.release }}
+          name: ws
+          path: ${{ runner.temp }}/release
+      - name: Check the released binary too
         run: |
-          if [ "$RELEASE" = true ]; then
-            ./ops check:release
-          else
-            ./ops check
-          fi
+          chmod +x "$RUNNER_TEMP/release/ws"
+          WS_TEST_BINARY="$RUNNER_TEMP/release/ws" bash tests/first-boot.sh
       - name: Validate tag and package the exact source
         if: github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          test "$TAG" = "v$(target/release/ws --version | cut -d ' ' -f 2)"
+          test "$TAG" = "v$("$RUNNER_TEMP/release/ws" --version | cut -d ' ' -f 2)"
           ./ops looking-glass:build
-          ./ops release:package --output "$RUNNER_TEMP/window-side-release"
+          ./ops release:package --binary "$RUNNER_TEMP/release/ws" --output "$RUNNER_TEMP/window-side-release"
       - name: Upload release package
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v7

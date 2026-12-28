@@ -24,7 +24,7 @@ while (( $# )); do
 Usage: ./install.sh [--binary FILE] [--viewer FILE] [--prefix /absolute/path] [--replace-existing]
                     [--yes] [--no-plugin] [--dry-run]
 
-Builds the locked Rust release when --binary is omitted, then installs or updates
+Builds ws with Blood when --binary is omitted, then installs or updates
 ws, its private Looking Glass viewer, desktop entry and VM packages.
 The viewer is built from third_party/looking-glass for source installs and
 included prebuilt in releases. --viewer supplies an already built client.
@@ -50,16 +50,9 @@ for directory in "$prefix/bin" "$prefix/share/applications" "$prefix/libexec" "$
 done
 if [[ -z "$binary" && -x "$root/ws" ]]; then binary="$root/ws"; fi
 if [[ -z "$binary" ]]; then
-  binary="$root/target/release/ws"
+  binary="$root/target/ws"
   if ! $dry_run; then
-    command -v cargo >/dev/null || { echo 'Install Rust and the documented build tools first, or pass --binary' >&2; exit 1; }
-    command -v node >/dev/null && command -v pnpm >/dev/null || { echo 'Source builds require Node.js and pnpm. See scripts/system-deps.sh --build' >&2; exit 1; }
-    if ! pkg-config --exists webkit2gtk-4.1 gtk+-3.0; then
-      echo 'Missing build dependencies. Install with:' >&2
-      bash "$root/scripts/system-deps.sh" --build >&2
-      exit 1
-    fi
-    (cd "$root"; pnpm -C ui install --frozen-lockfile; pnpm -C ui build; cargo build --release --locked -j 2) >&2
+    bash "$root/scripts/blood.sh" build >&2
   fi
 fi
 if [[ -z "$viewer" ]]; then
@@ -81,7 +74,8 @@ fi
 if [[ -e "$binary" ]]; then
   binary=$(realpath -- "$binary")
   [[ -f "$binary" && -x "$binary" ]] || { echo 'The binary must be an executable regular file' >&2; exit 1; }
-  if ldd "$binary" 2>/dev/null | grep -q 'not found'; then
+  # Vulkan is opened by name at run time, so ldd cannot see it missing.
+  if ldd "$binary" 2>/dev/null | grep -q 'not found' || { command -v ldconfig >/dev/null && ! ldconfig -p | grep -F 'libvulkan.so.1' >/dev/null; }; then
     if $dry_run; then
       echo 'Missing runtime libraries. Install with:' >&2
       bash "$root/scripts/system-deps.sh" --runtime >&2
@@ -105,6 +99,10 @@ if [[ -f "$receipt" && ! -L "$receipt" && -f "$prefix/bin/ws" && ! -L "$prefix/b
 fi
 icon_files=("$root"/icons/hicolor/*/apps/window-side.*)
 [[ -f "${icon_files[0]}" ]] || { echo 'Missing packaged icons/hicolor tree' >&2; exit 1; }
+font_files=("$root"/app/assets/fonts/*)
+[[ -f "${font_files[0]}" ]] || { echo 'Missing packaged app/assets/fonts' >&2; exit 1; }
+# Where an icon or font goes below the prefix.
+shared_place() { case "$1" in "$root"/icons/*) echo "share/icons/${1#"$root/icons/"}" ;; *) echo "share/window-side/fonts/${1##*/}" ;; esac; }
 files=(bin/ws libexec/window-side/window-side-viewer share/applications/window-side.desktop share/applications/window-side-viewer.desktop share/licenses/window-side/LICENSE share/licenses/window-side/looking-glass/LICENSE share/window-side/install-receipt)
 installed_viewer="$prefix/libexec/window-side/window-side-viewer"
 if [[ -e "$installed_viewer" || -L "$installed_viewer" ]]; then
@@ -115,8 +113,8 @@ if [[ -e "$installed_viewer" || -L "$installed_viewer" ]]; then
   fi
   $viewer_owned || $replace || { echo 'Existing unmanaged viewer; use --replace-existing to back it up and replace it.' >&2; exit 1; }
 fi
-for source in "${icon_files[@]}"; do
-  relative="share/icons/${source#"$root/icons/"}"
+for source in "${icon_files[@]}" "${font_files[@]}"; do
+  relative=$(shared_place "$source")
   files+=("$relative")
   directory="$prefix/$(dirname -- "$relative")"
   while [[ "$directory" != "$prefix" && "$directory" != / ]]; do
@@ -153,7 +151,7 @@ if ! $dry_run; then
   done
   mkdir -p -- "$prefix/bin" "$prefix/libexec/window-side" "$prefix/share/applications" "$prefix/share/licenses/window-side/looking-glass" "$prefix/share/window-side"
   temporary=$(mktemp "$prefix/bin/.ws.XXXXXXXX")
-  trap 'rm -f -- "${temporary:-}" "${desktop_temporary:-}" "${viewer_desktop_temporary:-}" "${license_temporary:-}" "${receipt_temporary:-}" "${icon_temporary:-}"' EXIT
+  trap 'rm -f -- "${temporary:-}" "${desktop_temporary:-}" "${viewer_desktop_temporary:-}" "${license_temporary:-}" "${receipt_temporary:-}" "${shared_temporary:-}"' EXIT
   install -m 755 -- "$binary" "$temporary"
   executable="$prefix/bin/ws"
   escaped=$(printf '%s' "$executable" | sed 's/[\\"`$]/\\&/g; s/%/%%/g')
@@ -186,12 +184,12 @@ if ! $dry_run; then
   license_temporary=$(mktemp "$prefix/share/licenses/window-side/looking-glass/.license.XXXXXXXX")
   install -m 644 -- "$root/third_party/looking-glass/LICENSE" "$license_temporary"
   mv -Tf -- "$license_temporary" "$prefix/share/licenses/window-side/looking-glass/LICENSE"
-  for source in "${icon_files[@]}"; do
-    target="$prefix/share/icons/${source#"$root/icons/"}"
+  for source in "${icon_files[@]}" "${font_files[@]}"; do
+    target="$prefix/$(shared_place "$source")"
     mkdir -p -- "$(dirname -- "$target")"
-    icon_temporary=$(mktemp "$(dirname -- "$target")/.window-side.XXXXXXXX")
-    install -m 644 -- "$source" "$icon_temporary"
-    mv -Tf -- "$icon_temporary" "$target"
+    shared_temporary=$(mktemp "$(dirname -- "$target")/.window-side.XXXXXXXX")
+    install -m 644 -- "$source" "$shared_temporary"
+    mv -Tf -- "$shared_temporary" "$target"
   done
   if command -v gtk-update-icon-cache >/dev/null; then
     gtk-update-icon-cache -f -t "$prefix/share/icons/hicolor" >&2 || echo 'Installed; refreshing the optional icon cache failed' >&2

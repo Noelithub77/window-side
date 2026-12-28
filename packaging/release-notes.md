@@ -1,4 +1,4 @@
-The first window-side prerelease: your existing Windows installation, available from Linux through a Rust + Tauri desktop app and a JSON command line.
+The first window-side prerelease: your existing Windows installation, available from Linux through one small desktop app and a JSON command line.
 
 - Guided detection and setup, with a review before host changes.
 - VM start/stop, live resource graphs, guest PowerShell, SSH and file transfer.
@@ -16,6 +16,6 @@ The installer verifies the release archive, installs the app and missing VM pack
 
 ## Verification limits
 
-Built and checked on Arch Linux x86_64. Ubuntu/Debian, Fedora, KDE, GNOME, GRUB and systemd-boot paths have fixture or unit coverage only. Fresh Windows provisioning, SATA-to-VirtIO transition, same-drive storage and native-boot compatibility remain unverified end to end. This is a prerelease, not a stable release.
+Checked on Arch Linux. The app needs glibc 2.39 (Ubuntu 24.04, Fedora 40 or newer), a Vulkan driver and a processor from 2013 or later (x86-64-v3). Ubuntu/Debian, Fedora, KDE, GNOME, GRUB and systemd-boot paths have fixture or unit coverage only. Fresh Windows provisioning, SATA-to-VirtIO transition, same-drive storage and native-boot compatibility remain unverified end to end. This is a prerelease, not a stable release.
 
 [Looking Glass](https://looking-glass.io/) provides the passthrough display. window-side is an independent companion; thanks to its authors and contributors.
