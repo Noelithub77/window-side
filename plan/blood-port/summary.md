@@ -6,10 +6,9 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 
 - **Window:** pure Blood `ui`, no web engine. [chosen]
 - **Look:** see-through glass over the compositor's blur, light type, no panels or boxes. [chosen]
-- **Main screen, "Melt":** the picture of Windows fades into the glass. Below it sit the title, the actions, four readings and one curve for the picked reading. [chosen]
-- **Windows off, "Landing":** the last session's picture fills the window, dimmed, behind a centred column: the mark, a state chip, memory, threads and storage, Launch, and the graphics card switch. The same screen shows a start (Cancel) and low memory (Not now, Launch anyway). It gives way to Melt once Windows is up. [chosen]
-- **Power, "Full pause":** the picture blurs behind three large words. Arrows or Tab move, Enter or Space chooses, Escape closes, P opens. Force stop needs two presses in a row. [chosen]
-- **Settings, welcome, setup, first boot:** keep the original look: icon tiles, pastel colours, cards. Only the main screen and the full pause are new designs. [chosen]
+- **Main screen, one landing for every state:** the picture of Windows, dimmed, fills the window. On it, centred: how Windows is in one large word with a small line under it, then what can be done. Running adds four readings and the curve of the picked one; every other state shows memory, threads and storage, and Stopped also the graphics card switch. It replaced "Melt". [chosen]
+- **Stopping, in place:** Open, Shut down and Force stop sit on the page. Force stop asks there, with Force stop and Continue; Escape continues. It is offered during a start and a shutdown too. It replaced the full pause and its large words. [chosen]
+- **Settings, welcome, setup, first boot:** keep the original look: icon tiles, pastel colours, cards. Only the main screen is a new design. [chosen]
 - **Graphics card owner:** a Linux/Windows switch on the landing only, not in settings. It asks once more before restarting. [chosen]
 
 ## Layout
@@ -28,7 +27,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 ## Ported
 
 - Every `ws` command, detection, setup planning, the root side, first boot, the tray and the single instance.
-- All screens: main, full pause, settings, welcome, setup and first boot. Setup applies exactly the plan that was reviewed.
+- All screens: main, settings, welcome, setup and first boot. Setup applies exactly the plan that was reviewed.
 - Config reading, `virsh`, guest agent, metrics, GPU checks, start, stop, force stop, monitors, desktop windows, SPICE console, Looking Glass opening.
 - CLI: `status`, `define`, `launch`, `console`, `stop`, `force-stop`.
 - Settings: sign-in password, resolution, Looking Glass setup, appearance. A launch signs in to Windows afterwards.

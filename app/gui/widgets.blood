@@ -48,18 +48,3 @@ fn press<M>(mut v: ui.View<M>, key: str, name: str, box: ui.Box, face: ui.Style,
         }
     }
 }
-
-fn icon_button<M>(mut v: ui.View<M>, key: str, name: str, which: Icon, move msg: M) {
-    let b = ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }
-    press(mut v, key, name, b, ui.Style { radius: 22.0 }, 0.05, move msg) { mut v => icon(mut v, "i", which, 21.0, white(0.86)) }
-}
-
-/// The one primary action of a view.
-fn primary<M>(mut v: ui.View<M>, key: str, name: str, busy: bool, move msg: M) {
-    let face = ui.Style { radius: 23.0, bg: .Some(white(0.94)) }
-    let b = ui.Box { w: .Hug, h: .Fixed(46.0), gap: 9.0, pad: ui.Insets.xy(30.0, 0.0) }
-    press(mut v, key, name, b, face, 0.5, move msg) { mut v =>
-        if busy { ui.kit.spinner(mut v, "i", 16.0, dark(1.0)) }
-        label(mut v, "t", name, 15.0, FACE_STRONG, dark(1.0))
-    }
-}

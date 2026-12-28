@@ -5,7 +5,6 @@ priv fn fonts(dir: str) -> ui.app.FontSet {
     let set = ui.app.FontSet.new()
     set.add(16u8, "$dir/inter-regular.ttf")
     set.add(17u8, "$dir/inter-semibold.ttf")
-    set.add(18u8, "$dir/inter-light.ttf")
     set.add(19u8, "$dir/bricolage-semibold.ttf")
     set.add(20u8, "$dir/inter-medium.ttf")
     set.add(21u8, "$dir/jetbrains-mono-regular.ttf")
@@ -102,7 +101,7 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
     r.set_quit_policy(.Explicit)
     r.set_fonts(fonts(font_folder()))
     let seen: u64 = 0
-    if std.sys.Env.var("WS_PICTURE") is .Some(path) && load_picture(path) is .Some(p) { state.shot = .Some(Shot.new(move p)); state.fresh = true }
+    if std.sys.Env.var("WS_PICTURE") is .Some(path) && load_picture(path) is .Some(p) { state.shot = .Some(p.backdrop()); state.fresh = true }
     if bus is .Some(fd) { state.bus = fd.borrow().raw_fd() }
     while r.next(mut state, shell, draw, ws.gui.update) {
         if r.open_error_count() > 0 {

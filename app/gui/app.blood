@@ -8,17 +8,18 @@ pub enum Page { Overview, Settings }
 pub enum Vital { Cpu, Memory, Gpu, Network }
 
 @derive(Copy, Eq, Show)
-pub enum Sheet { None, Power, Keys, Agents, Restart(ws.BootProfile) }
+pub enum Sheet { None, Agents, Restart(ws.BootProfile) }
+
+@derive(Copy, Eq, Show)
+pub enum Ending { No, Soft, Hard }
 
 @derive(Eq)
 pub enum Msg {
     Go(Page)
     Pick(Vital)
     Open(Sheet)
-    Step(bool)
-    Press(Word)
     Tick
-    Launch, LaunchAnyway, NotNow, GiveUp, Console, Stop, ForceStop
+    Launch, LaunchAnyway, NotNow, GiveUp, Console, Stop, ForceStop, AskForce(bool)
     Owner(ws.BootProfile)
     Ask(Option<ws.BootProfile>)
     Change, SetUpLookingGlass, AddPanel
@@ -39,7 +40,6 @@ pub struct App {
     page: Page = .Overview
     vital: Vital = .Cpu
     sheet: Sheet = .None
-    pause: Pause = Pause {}
     desk: ws.Desk = ws.Desk {}
     wizard: Wizard = Wizard {}
     /// A short answer on the agent button, and text on its way to the clipboard.
@@ -57,8 +57,10 @@ pub struct App {
     busy: Option<str> = .None
     /// Windows is starting and can still be cancelled, and whether it just was.
     launching: bool = false
-    /// Windows is off, or not yet up: the landing shows instead of the readings.
-    resting: bool = true
+    /// Windows is going down, and whether by force.
+    ending: Ending = .No
+    /// Force stop waits for its second press.
+    forcing: bool = false
     give_up: bool = false
     force: bool = false
     /// Memory Linux has left, and whether a start was held back because of it.
@@ -80,20 +82,18 @@ pub struct App {
     bus: i32 = -1
     bus_ready: bool = false
     /// The newest picture of Windows, kept from the last session while it is off.
-    picture: ui.ImageId = ui.ImageId.none()
-    asleep: ui.ImageId = ui.ImageId.none()
     backdrop: ui.ImageId = ui.ImageId.none()
     /// Its width for a height of one.
     shape: f32 = 1.6
-    /// The pixels behind both, kept so a reopened window has them at once, and whether they are still to be sent.
-    shot: Option<ws.Shot> = .None
+    /// Its pixels, kept so a reopened window has them at once, and whether they are still to be sent.
+    shot: Option<ws.Picture> = .None
     fresh: bool = false
 }
 
 pub fn App.fixture(scenario: str) -> Option<App> {
     let status = ws.fixture_status(scenario)?
     let samples: Vec<ws.Sample> = if status.live() { ws.fixture_history() } else { [] }
-    .Some(App { status, resting: !status.live(), samples: move samples, fixture: true, desk: ws.fixture_desk(), saved: .Some(scenario == "stopped") })
+    .Some(App { status, samples: move samples, fixture: true, desk: ws.fixture_desk(), saved: .Some(scenario == "stopped") })
 }
 
 /// The real Windows, before the first answer from libvirt.
@@ -143,23 +143,15 @@ pub fn App.accept(mut s: App, mut live: ws.Live) {
         s.launching = true
         s.busy = .Some(stage.clone())
     }
-    if !live.working { s.busy = .None; s.launching = false; s.wizard.looking = false; s.settled() }
-    if s.status.live() { s.short = false } else { s.sheet = .None }
-    s.settle_rest()
+    if !live.working { s.busy = .None; s.launching = false; s.ending = .No; s.wizard.looking = false; s.settled() }
+    if s.status.live() { s.short = false } else if !(s.status.state is .Stopping) { s.forcing = false }
 }
 
-/// The landing stays until a start is over, and returns only once Windows is off.
-fn App.settle_rest(mut s: App) {
-    if !s.status.live() { s.resting = true } else if s.busy is .None { s.resting = false }
-}
-
-/// Sends the pictures of Windows to the window, reusing their places.
+/// Sends the picture of Windows to the window, reusing its place.
 pub fn App.show_shot(mut s: App, mut w: ui.Window) needs { ui.WindowHost } {
     let .Some(shot) = s.shot else { return }
-    s.shape = shot.soft.w.to_f32() / shot.soft.h.to_f32()
-    s.asleep = w.replace_image(s.asleep, shot.soft.rgba, shot.soft.w, shot.soft.h)
-    s.backdrop = w.replace_image(s.backdrop, shot.backdrop.rgba, shot.backdrop.w, shot.backdrop.h)
-    if shot.sharp is .Some(p) { s.picture = w.replace_image(s.picture, p.rgba, p.w, p.h) }
+    s.shape = shot.w.to_f32() / shot.h.to_f32()
+    s.backdrop = w.replace_image(s.backdrop, shot.rgba, shot.w, shot.h)
 }
 
 /// Setup's part once the background task is done: celebrate, or go back to where a plan failed.
@@ -230,10 +222,7 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Pick(vital) => s.vital = vital
         .Open(sheet) => {
             s.sheet = if s.sheet == sheet { .None } else { sheet }
-            s.pause = Pause {}
         }
-        .Step(forward) => s.pause.step(forward)
-        .Press(word) => if s.pause.press(word) is .Some(next) { cmds.send(next) }
         .Tick => {
             if s.wizard.cheer > 0 {
                 s.wizard.cheer -= 1
@@ -248,6 +237,7 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Done => {
             s.busy = .None
             s.launching = false
+            s.ending = .No
             if s.wizard.applying { s.status = ws.fixture_status("first-boot-start") ?? s.status }
             s.settled()
             let after = s.pending.clone()
@@ -264,9 +254,8 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 .Some(.Appear(a)) => s.desk.appearance = a
                 _ => {}
             }
-            s.settle_rest()
         }
-        .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.picture = ui.ImageId.none(); s.asleep = ui.ImageId.none(); s.backdrop = ui.ImageId.none(); s.fresh = true } else { cmds.quit() }
+        .Close => if s.in_tray { s.shown = false; s.sheet = .None; s.secret = ""; s.forcing = false; s.backdrop = ui.ImageId.none(); s.fresh = true } else { cmds.quit() }
         .Quit => cmds.quit()
         .BusReady => s.bus_ready = true
         .Launch => {
@@ -277,19 +266,22 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .GiveUp => {
             if !s.launching { return }
             s.launching = false
+            s.ending = .Soft
             s.busy = .Some("Cancelling")
             if s.fixture { s.pending = .None } else { s.give_up = true }
         }
         .Console => s.start("Opening", .Open, .Console, mut cmds)
-        .Stop => if s.launching { s.sheet = .None; cmds.send(.GiveUp) } else { s.start("Shutting down", .Stop, .Stop, mut cmds) }
+        .Stop => if s.launching { cmds.send(.GiveUp) } else if s.busy is .None { s.start("Shutting down", .Stop, .Stop, mut cmds); s.ending = .Soft }
+        .AskForce(yes) => s.forcing = yes
         .ForceStop => if s.busy is .Some(_) && !s.fixture {
             // Whatever is under way ends first by losing Windows.
-            s.sheet = .None
+            s.forcing = false
+            s.ending = .Hard
             s.launching = false
             s.busy = .Some("Stopping")
             s.give_up = true
             s.force = true
-        } else { s.start("Stopping", .ForceStop, .Stop, mut cmds) }
+        } else { s.forcing = false; s.start("Stopping", .ForceStop, .Stop, mut cmds); s.ending = .Hard }
         .Ask(profile) => s.asking = profile
         .Change => s.wizard = Wizard { open: true }
         .Begin => { s.wizard.open = true; s.wizard.over = .None; s.sheet = .None }
@@ -344,7 +336,7 @@ pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.start("Saving", .SavePassword(secret), .SavePassword, mut cmds)
         }
         .Forget => s.start("Forgetting", .ForgetPassword, .Forget, mut cmds)
-        .Owner(profile) => s.start("Restarting", .Restart(profile), .Owner(profile), mut cmds)
+        .Owner(profile) => if s.busy is .None { s.start("Restarting", .Restart(profile), .Owner(profile), mut cmds); s.ending = .Soft }
     }
 }
 
@@ -358,7 +350,7 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
             .Welcome => draw_welcome(s, w, h, mut v)
             .Setup => draw_setup(s, w, h, mut v)
             .FirstBoot(boot) => draw_first_boot(s, boot, w, h, mut v)
-            .At(page) => match page { .Overview => draw_overview(s, w, h, mut v), .Settings => draw_settings(s, w, mut v) }
+            .At(page) => match page { .Overview => draw_landing(s, w, h, mut v), .Settings => draw_settings(s, w, mut v) }
         }
     }
 }

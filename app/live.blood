@@ -25,7 +25,7 @@ pub struct Live {
     offer: Option<Offer> = .None
     draft: Option<Draft> = .None
     /// A new picture of Windows, until the window takes it.
-    shot: Option<Shot> = .None
+    shot: Option<Picture> = .None
 }
 
 pub fn unconfigured() -> Status { Status { unavailable_reason: .Some("Windows is not configured") } }
@@ -35,7 +35,7 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
     // The keyring may ask for its own password, so it is asked once here and after each change, never in the loop.
     let desk = read_desk()
     let saved = saved_for_config()
-    let old: Option<Shot> = if recall_picture() is .Some(p) { .Some(Shot.asleep(p)) } else { .None }
+    let old: Option<Picture> = if recall_picture() is .Some(p) { .Some(p.backdrop()) } else { .None }
     live.with_mutex { mut l => l.desk = desk.clone(); l.saved = saved; l.shot = move old; l.seen += 1 }
     let newest: Option<Picture> = .None
     let turn: u64 = 0
@@ -55,7 +55,7 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
         // Every sixth second is often enough for a picture nobody works in.
         if watched && (turn % 3 == 0 || turn % 5 == 0) && status.vm is .Some(vm) && status.state is .Running {
             if windows_picture(vm.name, status.looking_glass) is .Some(p) {
-                let shot = Shot.new(p.clone())
+                let shot = p.backdrop()
                 newest = .Some(move p)
                 live.with_mutex { mut l => l.shot = .Some(move shot) }
             }

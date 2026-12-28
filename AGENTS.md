@@ -83,7 +83,7 @@ built on Ubuntu 24.04, because a program needs the glibc it was linked against o
 
 - Calm, minimal, pastel and rounded (Luma-like). Show state with chips, dots and icons, not sentences.
 - One entry point per action; secondary actions go in menus. Destructive actions need a second click.
-- The main screen and the full pause have their own design; every other screen keeps icon tiles, pastel colours and cards.
+- The main screen has its own design, one page for every state (`app/gui/landing.blood`); every other screen keeps icon tiles, pastel colours and cards.
 - Colours blend in linear light: 8% white in CSS is about `white(0.022)` here.
 - Every pressable thing goes through `press` or `hit_face`, which give it a keyboard focus ring.
 - The site uses oxlint, never ESLint. Add no formatters or formatter configs.

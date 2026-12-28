@@ -1,85 +1,156 @@
-/// The main screen while Windows is off or starting: its last picture, what it gets, and Launch.
+/// The main screen, the same page in every state: how Windows is, what can be done, and what it uses or gets.
 namespace ws.gui
 
-/// Windows as it was last seen, filling the window whatever its shape.
-fn draw_backdrop(s: App, shown: f32, w: f32, h: f32, mut v: ui.View<Msg>) {
-    if s.backdrop.is_none() || shown <= 0.0 { return }
-    let wide = std.num.max<f32>(w, h * s.shape)
-    v.row("backdrop", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
-        let soft = v.style(ui.Style { opacity: shown })
-        v.image_styled("last", ui.Size { w: wide, h: wide / s.shape }, s.backdrop, soft)
-        v.describe_image("Windows when it was last open")
+/// How things are, in one large word and one small line.
+struct Headline { word: str, line: str = "", rgb: u32, turning: bool = false }
+
+const GREY: u32 = 0xc3c8d2
+
+fn headline_of(s: App, look: ws.Look) -> Headline {
+    if s.waiting { return Headline { word: "", rgb: GREY } }
+    if s.forcing { return Headline { word: "Force stop?", line: "Unsaved work will be lost", rgb: look.rose } }
+    if s.busy is .Some(text) {
+        if s.launching { return Headline { word: "Starting", line: if text == "Starting" { "" } else { text.clone() }, rgb: look.mint, turning: true } }
+        if !(s.ending is .No) { return Headline { word: text.clone(), rgb: look.peach, turning: true } }
     }
+    let (word, rgb) = match s.status.state {
+        .Running => ("Running", look.mint)
+        .Paused => ("Paused", look.peach)
+        .Stopping => ("Shutting down", look.peach)
+        .Stopped => ("Stopped", GREY)
+        .Unavailable => ("Unavailable", look.rose)
+    }
+    if s.busy is .Some(text) { return Headline { word, line: text.clone(), rgb, turning: true } }
+    if s.short && s.free is .Some(free) { return Headline { word, line: "Only ${free / 1024} GB of memory is free", rgb: look.peach } }
+    for wrong in [s.problem.clone(), s.status.storage_error.clone(), s.status.unavailable_reason.clone()] {
+        if wrong is .Some(why) { return Headline { word, line: why.clone(), rgb: look.rose } }
+    }
+    let line = match s.status.uptime_seconds { .Some(secs) => if s.status.live() { "for ${ws.uptime(secs)}" } else { "" }, .None => "" }
+    Headline { word, line, rgb, turning: s.status.state is .Stopping }
 }
 
-fn draw_landing(s: App, shown: f32, mut v: ui.View<Msg>) {
+/// Windows is up and staying up, so its readings mean something.
+fn App.steady(s: App) -> bool { s.status.live() && !s.launching && s.ending is .No }
+
+fn draw_landing(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
     let look = s.desk.look()
-    let seen = v.style(ui.Style { opacity: shown })
-    v.stack("landing", ui.Box { style: seen, w: .Fill, h: .Fill }) { mut v =>
-        v.col("middle", ui.Box { w: .Fill, h: .Fill, gap: 18.0, align: .Center, justify: .Center }) { mut v =>
-            lit_mark(look, mut v)
-            label(mut v, "name", "Windows", 44.0, FACE_HEAD, white(0.98))
-            state_chip(s, look, mut v)
-            facts_row(s, look, mut v)
-            v.row("go", ui.Box { w: .Hug, h: .Fixed(68.0), gap: 14.0, align: .Center }) { mut v => draw_go(s, look, mut v) }
-            v.row("card", ui.Box { w: .Hug, h: .Fixed(40.0), align: .Center }) { mut v => if !s.launching && !s.short { owner_pill(s, look, mut v) } }
+    draw_backdrop(s, w, h, mut v)
+    if s.forcing { v.key(.Escape, ui.Mods {}, .AskForce(false)) }
+    let wave = std.num.max<f32>(84.0, h * 0.14)
+    // The words give way first in a low window.
+    let above = std.num.max<f32>(20.0, std.num.min<f32>(h * 0.13, h - 236.0 - 98.0 - wave))
+    v.stack("landing", ui.Box.fill()) { mut v =>
+        if s.steady() { v.col("wave", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => draw_curve(s, look, w, wave, mut v) } }
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Center }) { mut v =>
+                v.row("who", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 11.0, align: .Center }) { mut v =>
+                    mark(mut v, "mark", 19.0, look.mint)
+                    label(mut v, "name", "Windows", 19.0, FACE_HEAD, white(0.92))
+                }
+                draw_headline(headline_of(s, look), w, mut v)
+                v.row("do", ui.Box { w: .Hug, h: .Fixed(54.0), gap: 12.0, align: .Center }) { mut v => if !s.waiting { draw_actions(s, look, mut v) } }
+            }
+            v.spacer("air", .Fill, .Fill)
+            let enter = v.style(ui.Style { fade_enter: true })
+            if s.steady() {
+                v.col("readings", ui.Box { style: enter, w: .Hug, h: .Fixed(78.0 + wave) }) { mut v => draw_readings(s, w * 0.82, mut v) }
+            } else {
+                v.col("gets", ui.Box { style: enter, w: .Hug, h: .Fixed(44.0 + wave), gap: 20.0, align: .Center }) { mut v =>
+                    facts_row(s, look, mut v)
+                    if s.busy is .None && !s.short { owner_pill(s, look, mut v) }
+                }
+            }
         }
         let edge = v.style(ui.Style { pad: ui.Insets.all(26.0) })
-        v.row("corner", ui.Box { style: edge, w: .Fill, h: .Hug, gap: 10.0, justify: .End }) { mut v =>
-            if s.status.live() {
-                corner_button("power", "Power", .Power, .Open(.Power), mut v)
-                v.key(.Char { ch: 112 }, ui.Mods {}, .Open(.Power))
+        v.row("corner", ui.Box { style: edge, w: .Fill, h: .Hug, justify: .End }) { mut v =>
+            let face = ui.Style { radius: 22.0, bg: .Some(tone(0x101018u32, 0.6)), border_w: 1.0, border: .Some(white(0.03)) }
+            press(mut v, "settings", "Settings", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }, face, 0.05, .Go(.Settings)) { mut v => icon(mut v, "i", .SlidersHorizontal, 20.0, white(0.9)) }
+        }
+    }
+}
+
+/// Windows as it is, or as it was last seen, filling the window whatever its shape.
+fn draw_backdrop(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
+    if s.backdrop.is_none() { return }
+    let wide = std.num.max<f32>(w, h * s.shape)
+    v.row("backdrop", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+        v.image("last", ui.Size { w: wide, h: wide / s.shape }, s.backdrop)
+        v.describe_image(if s.status.live() { "Windows now" } else { "Windows when it was last open" })
+    }
+}
+
+fn draw_headline(it: Headline, w: f32, mut v: ui.View<Msg>) {
+    let size = std.num.min<f32>(62.0, w / 9.5)
+    v.col("now", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        // As much room after the word as the sign takes before it, so the word itself is centred.
+        v.row("state", ui.Box { w: .Hug, h: .Fixed(72.0), gap: 18.0, align: .Center }) { mut v =>
+            if it.word == "" { return }
+            v.row("sign", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                if it.turning { ui.kit.spinner(mut v, "i", 26.0, tone(it.rgb, 1.0)) } else { slab(mut v, "dot", 17.0, 17.0, 8.5, ui.Style { bg: .Some(tone(it.rgb, 1.0)) }) }
             }
-            corner_button("settings", "Settings", .SlidersHorizontal, .Go(.Settings), mut v)
+            label(mut v, "word", it.word, size, FACE_HEAD, white(0.98))
+            v.spacer("even", .Fixed(26.0), .Fixed(1.0))
         }
+        let font = ui.Font { align: .Center, ..ui.Font.sized(16.0, FACE_TEXT) }
+        let room = std.num.max<f32>(200.0, std.num.min<f32>(620.0, w - 100.0))
+        let long = v.measure_text(it.line, font) > room
+        let ink = v.style(ui.Style { font, color: .Some(white(0.84)) })
+        if it.line == "" { v.spacer("line", .Fixed(1.0), .Fixed(22.0)) } else { v.text_box("line", it.line, if long { .Fixed(room) } else { .Hug }, if long { .Hug } else { .Fixed(22.0) }, ink) }
     }
 }
 
-fn corner_button(key: str, name: str, which: Icon, move msg: Msg, mut v: ui.View<Msg>) {
-    let face = ui.Style { radius: 22.0, bg: .Some(tone(0x101018u32, 0.6)), border_w: 1.0, border: .Some(white(0.03)) }
-    press(mut v, key, name, ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }, face, 0.05, move msg) { mut v => icon(mut v, "i", which, 20.0, white(0.9)) }
+fn draw_actions(s: App, look: ws.Look, mut v: ui.View<Msg>) {
+    let up = s.status.live() || s.status.state is .Stopping
+    let free = s.busy is .None
+    // Force stop keeps its name in both rows, so the keyboard stays on it, while a double click lands on Continue.
+    if s.forcing {
+        action("force", "Force stop", .Danger, true, look, .ForceStop, mut v)
+        action("continue", "Continue", .Quiet, true, look, .AskForce(false), mut v)
+        return
+    }
+    if s.launching { action("give-up", "Cancel", .Quiet, true, look, .GiveUp, mut v) }
+    else if s.steady() {
+        action("open", "Open", .Main, free, look, .Console, mut v)
+        action("stop", "Shut down", .Quiet, free, look, .Stop, mut v)
+    } else if !up && s.ending is .No {
+        if s.short { action("not-now", "Not now", .Quiet, true, look, .NotNow, mut v) }
+        action("launch", if s.short { "Launch anyway" } else { "Launch" }, .Main, free, look, if s.short { .LaunchAnyway } else { .Launch }, mut v)
+    }
+    if up && !(s.ending is .Hard) { action("force", "Force stop", .Grave, true, look, .AskForce(true), mut v) }
 }
 
-fn lit_mark(look: ws.Look, mut v: ui.View<Msg>) {
-    v.stack("lit", ui.Box { w: .Fixed(84.0), h: .Fixed(84.0) }) { mut v =>
-        v.decorative()
-        let soft = v.style(ui.Style { opacity: 0.12 })
-        v.canvas_static_styled("light", ui.Size { w: 84.0, h: 84.0 }, soft) { mut c => glow(mut c, 42.0, 42.0, 120.0, look.mint) }
-        let shades: [f32; 4] = [1.0, 0.62, 0.62, 0.34]
-        for i in 0..4u64 {
-            at(mut v, ["a", "b", "c", "d"][i], (i % 2).to_f32() * 44.0, (i / 2).to_f32() * 44.0) { mut v => slab(mut v, "pane", 40.0, 40.0, 9.0, ui.Style { bg: .Some(tone(look.mint, shades[i])) }) }
+@derive(Copy, Eq, Show)
+enum Weight { Main, Quiet, Grave, Danger }
+
+fn action(key: str, name: str, weight: Weight, on: bool, look: ws.Look, move msg: Msg, mut v: ui.View<Msg>) {
+    let wide = v.measure_text(name, ui.Font.sized(16.0, FACE_STRONG)) + (if weight is .Main { 76.0 } else { 56.0 })
+    let (bg, ink) = match weight {
+        .Main => (tone(look.mint, 1.0), on_bright())
+        .Danger => (tone(look.rose, 1.0), on_bright())
+        .Quiet => (white(0.035), white(0.96))
+        .Grave => (white(0.035), tone(look.rose, 1.0))
+    }
+    let solid = weight is .Main | .Danger
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(52.0) }) { mut v =>
+        if weight is .Main && on {
+            v.canvas_static("light", ui.Size { w: wide, h: 52.0 }) { mut c =>
+                // Nested pills, each fainter than the one inside it, so the light has no edge.
+                for i in 0..24u64 {
+                    let near = 1.0 - i.to_f32() / 24.0
+                    c.line(ui.canvas.Pt.new(26.0, 26.0), ui.canvas.Pt.new(wide - 26.0, 26.0), ui.canvas.StrokeStyle { width: 54.0 + i.to_f32() * 3.0, ink: tone(look.mint, 0.011 * near * near), caps: ui.CAP_ROUND })
+                }
+            }
+            v.decorative()
         }
+        let face = ui.Style { radius: 26.0, bg: .Some(bg), opacity: if on { 1.0 } else { 0.45 }, border_w: if solid { 0.0 } else { 1.0 }, border: .Some(white(0.05)) }
+        press(mut v, "pill", name, ui.Box { w: .Fixed(wide), h: .Fixed(52.0) }, face, if solid { 0.2 } else { 0.05 }, if on { msg } else { .Nothing }) { mut v => label(mut v, "t", name, 16.0, FACE_STRONG, ink) }
     }
-}
-
-/// The one line that says how things are: a dot, or a spinner while something is under way.
-fn state_chip(s: App, look: ws.Look, mut v: ui.View<Msg>) {
-    let (text, rgb) = resting_state(s, look)
-    if text == "" { v.spacer("quiet", .Fixed(1.0), .Fixed(32.0)); return }
-    let font = ui.Font.sized(14.0, FACE_MEDIUM)
-    let room = std.num.max<f32>(200.0, std.num.min<f32>(560.0, v.width() - 120.0))
-    let long = v.measure_text(text, font) > room
-    let face = v.style(ui.Style { radius: 16.0, bg: .Some(tone(0x101018u32, 0.6)), border_w: 1.0, border: .Some(white(0.03)), pad: ui.Insets.xy(14.0, 7.0) })
-    v.row("state", ui.Box { style: face, w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
-        if s.busy is .Some(_) { ui.kit.spinner(mut v, "i", 13.0, tone(rgb, 1.0)) } else { slab(mut v, "dot", 8.0, 8.0, 4.0, ui.Style { bg: .Some(tone(rgb, 1.0)) }) }
-        let ink = v.style(ui.Style { font, color: .Some(white(0.94)) })
-        v.text_box("t", text, if long { .Fixed(room) } else { .Hug }, .Hug, ink)
-    }
-}
-
-fn resting_state(s: App, look: ws.Look) -> (str, u32) {
-    if s.busy is .Some(text) { return (text.clone(), look.mint) }
-    if s.waiting { return ("", look.mint) }
-    if s.short && s.free is .Some(free) { return ("Only ${free / 1024} GB of memory free", look.peach) }
-    if s.problem is .Some(what) { return (what.clone(), look.rose) }
-    if s.status.storage_error is .Some(what) { return (what.clone(), look.rose) }
-    if s.status.unavailable_reason is .Some(why) { return (why.clone(), look.rose) }
-    if s.status.state is .Stopping { ("Shutting down", look.peach) } else { ("Stopped", 0xc3c8d2u32) }
 }
 
 /// What Windows gets when it starts.
 fn facts_row(s: App, look: ws.Look, mut v: ui.View<Msg>) {
-    v.row("facts", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 24.0, align: .Center }) { mut v =>
+    v.row("facts", ui.Box { w: .Hug, h: .Fixed(24.0), gap: 24.0, align: .Center }) { mut v =>
         let .Some(vm) = s.status.vm else { return }
         fact(mut v, "memory", .MemoryStick, look.lavender, "${vm.memory_mib / 1024} GB")
         fact(mut v, "threads", .Cpu, look.mint, "${vm.vcpus} threads")
@@ -94,50 +165,10 @@ fn fact(mut v: ui.View<Msg>, key: str, which: Icon, rgb: u32, text: str) {
     }
 }
 
-fn draw_go(s: App, look: ws.Look, mut v: ui.View<Msg>) {
-    if s.launching { soft_button("give-up", "Cancel", .GiveUp, mut v); return }
-    if s.short { soft_button("not-now", "Not now", .NotNow, mut v) }
-    let on = s.busy is .None && !s.waiting
-    let name = if s.short { "Launch anyway" } else { "Launch" }
-    let face = ui.Style { radius: 26.0, bg: .Some(tone(look.mint, 1.0)), opacity: if on { 1.0 } else { 0.45 } }
-    let wide = v.measure_text(name, ui.Font.sized(17.0, FACE_STRONG)) + 88.0
-    let b = ui.Box { w: .Fixed(wide), h: .Fixed(52.0), gap: 11.0 }
-    v.stack("lit", ui.Box { w: .Fixed(wide), h: .Fixed(52.0) }) { mut v =>
-        if on {
-            v.canvas_static("light", ui.Size { w: wide, h: 52.0 }) { mut c =>
-                // Nested pills, each fainter than the one inside it, so the light has no edge.
-                for i in 0..24u64 {
-                    let near = 1.0 - i.to_f32() / 24.0
-                    c.line(ui.canvas.Pt.new(26.0, 26.0), ui.canvas.Pt.new(wide - 26.0, 26.0), ui.canvas.StrokeStyle { width: 54.0 + i.to_f32() * 3.0, ink: tone(look.mint, 0.011 * near * near), caps: ui.CAP_ROUND })
-                }
-            }
-            v.decorative()
-        }
-        launch_button(name, on, b, face, if !on { .Nothing } else if s.short { .LaunchAnyway } else { .Launch }, mut v)
-    }
-}
-
-fn launch_button(name: str, on: bool, b: ui.Box, face: ui.Style, move msg: Msg, mut v: ui.View<Msg>) {
-    press(mut v, "launch", name, b, face, 0.2, move msg) { mut v =>
-        v.canvas_static("play", ui.Size { w: 13.0, h: 16.0 }) { mut c =>
-            // The strokes round the corners and smooth the edges.
-            let tips: [ui.canvas.Pt; 3] = [ui.canvas.Pt.new(1.5, 1.8), ui.canvas.Pt.new(11.5, 8.0), ui.canvas.Pt.new(1.5, 14.2)]
-            c.tri_solid(tips[0], tips[1], tips[2], on_bright(), 0u32)
-            if on { for i in 0..3u64 { c.line(tips[i], tips[(i + 1) % 3], ui.canvas.StrokeStyle { width: 2.4, ink: on_bright(), caps: ui.CAP_ROUND }) } }
-        }
-        label(mut v, "t", name, 17.0, FACE_STRONG, on_bright())
-    }
-}
-
-fn soft_button(key: str, name: str, move msg: Msg, mut v: ui.View<Msg>) {
-    let face = ui.Style { radius: 26.0, bg: .Some(white(0.035)), border_w: 1.0, border: .Some(white(0.05)) }
-    press(mut v, key, name, ui.Box { w: .Hug, h: .Fixed(52.0), pad: ui.Insets.xy(30.0, 0.0) }, face, 0.05, move msg) { mut v => label(mut v, "t", name, 17.0, FACE_STRONG, white(0.96)) }
-}
-
 /// Who gets the graphics card. Changing it restarts the computer, so it asks once more.
 fn owner_pill(s: App, look: ws.Look, mut v: ui.View<Msg>) {
     if s.status.vm is .None | .Some(ws.VmSummary { gpu: .None, .. }) { return }
-    let on = s.busy is .None && !s.waiting && !s.status.live()
+    let on = !s.waiting && s.status.state is .Stopped
     let face = v.style(ui.Style { radius: 20.0, bg: .Some(tone(0x101018u32, 0.66)), border_w: 1.0, border: .Some(white(0.03)), pad: ui.Insets { left: 12.0, top: 0.0, right: 5.0, bottom: 0.0 } })
     v.row("owner", ui.Box { style: face, w: .Hug, h: .Fixed(40.0), gap: 4.0, align: .Center }) { mut v =>
         icon(mut v, "i", .Gpu, 18.0, tone(look.rose, 1.0))

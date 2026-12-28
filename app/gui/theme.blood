@@ -3,7 +3,6 @@ namespace ws.gui
 
 const FACE_TEXT: u8 = 16u8
 const FACE_STRONG: u8 = 17u8
-const FACE_LIGHT: u8 = 18u8
 const FACE_HEAD: u8 = 19u8
 const FACE_MEDIUM: u8 = 20u8
 const FACE_MONO: u8 = 21u8
@@ -13,7 +12,7 @@ fn dark(alpha: f32) -> ui.Color { ui.Color.from_rgb(0x15151cu32, alpha) }
 
 fn label<M>(mut v: ui.View<M>, key: str, text: str, size: f32, face: u8, ink: ui.Color) {
     let st = v.style(ui.Style {
-        font: ui.Font { letter_spacing: if face == FACE_LIGHT { size * -0.035 } else { 0.0 }, tabular_digits: true, ..ui.Font.sized(size, face) }
+        font: ui.Font { tabular_digits: true, ..ui.Font.sized(size, face) }
         color: .Some(ink)
     })
     v.text(key, text, st)

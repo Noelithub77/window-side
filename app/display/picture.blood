@@ -1,4 +1,4 @@
-/// The picture of Windows, dissolved into the glass by its own alpha.
+/// The picture of Windows behind the main screen, and the one kept for when it is off.
 namespace ws
 
 /// Raw RGBA behind an eight-byte header of width and height, as the app saves it.
@@ -17,17 +17,6 @@ pub fn Picture.decode(data: [u8]) -> Option<Picture> {
 
 fn u32_at(b: [u8], at: u64) -> u32 {
     b[at].to_u32() | b[at + 1].to_u32() << 8 | b[at + 2].to_u32() << 16 | b[at + 3].to_u32() << 24
-}
-
-/// Fades the rows between `from` and `to` (shares of the height) along a smooth ease.
-pub fn Picture.melt(mut p: Picture, from: f32, to: f32) {
-    for y in 0..p.h {
-        let t = ui.clamp01(((y.to_f32() + 0.5) / p.h.to_f32() - from) / (to - from))
-        let keep = 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-        let alpha = (keep * 255.0 + 0.5).to_u8()
-        let at = y * p.w * 4 + 3
-        for _ in 0..p.w { p.rgba[at] = alpha; at += 4 }
-    }
 }
 
 /// The average of every `cell` by `cell` square, for pictures larger than anyone will see them.
@@ -49,7 +38,7 @@ pub fn Picture.smaller(p: Picture, cell: u64) -> Picture {
 
 /// A black screen, or a sign-out screen with only a few words on it: nothing worth showing or keeping.
 pub fn Picture.blank(p: Picture) -> bool {
-    let small = p.smaller(std.num.max<u64>(1, p.w / ASLEEP_W))
+    let small = p.smaller(std.num.max<u64>(1, p.w / 160))
     let counts: [u64; 32] = [0; 32]
     let n = small.w * small.h
     for i in 0..n { counts[(small.rgba[i * 4].to_u64() + small.rgba[i * 4 + 1].to_u64() * 2 + small.rgba[i * 4 + 2].to_u64()) / 32] += 1 }
@@ -58,21 +47,8 @@ pub fn Picture.blank(p: Picture) -> bool {
     most * 100 >= n * 96
 }
 
-/// A small, soft, darker copy: stretched back to full size it reads as the picture out of focus.
-fn Picture.asleep(p: Picture) -> Picture {
-    let out = p.smaller(std.num.max<u64>(1, p.w / ASLEEP_W))
-    let at: u64 = 0
-    while at < out.rgba.len() {
-        let grey = (out.rgba[at].to_u64() * 3 + out.rgba[at + 1].to_u64() * 6 + out.rgba[at + 2].to_u64()) / 10
-        for c in 0..3u64 { out.rgba[at + c] = ((out.rgba[at + c].to_u64() * 6 + grey * 4) * 62 / 1000).to_u8() }
-        at += 4
-    }
-    for _ in 0..3u64 { out.soften() }
-    out
-}
-
 /// The picture behind the landing: a little soft, and dimmed most where the words are.
-fn Picture.backdrop(p: Picture) -> Picture {
+pub fn Picture.backdrop(p: Picture) -> Picture {
     let out = p.smaller(std.num.max<u64>(1, p.w / BACKDROP_W))
     out.soften()
     let veil: [f32; 3] = [7.0, 9.0, 14.0]
@@ -88,20 +64,6 @@ fn Picture.backdrop(p: Picture) -> Picture {
     } }
     out
 }
-
-/// What the main screen draws: two pictures that dissolve at the bottom while Windows runs, and one that fills the window while it is off.
-pub struct Shot { sharp: Option<Picture>, soft: Picture, backdrop: Picture }
-
-pub fn Shot.new(move p: Picture) -> Shot {
-    let soft = p.asleep()
-    let backdrop = p.backdrop()
-    soft.melt(0.40, 0.98)
-    p.melt(0.20, 0.76)
-    Shot { sharp: .Some(move p), soft: move soft, backdrop: move backdrop }
-}
-
-/// The last session is only ever shown out of focus.
-pub fn Shot.asleep(p: Picture) -> Shot { Shot { sharp: .None, ..Shot.new(p.clone()) } }
 
 fn last_session() -> str needs { std.sys.Env } { "${state_dir()}/last-session.rgba" }
 
@@ -125,7 +87,6 @@ pub fn recall_picture() -> Option<Picture> needs { std.sys.Env, std.sys.Fs } {
     if found.blank() { .None } else { .Some(move found) }
 }
 
-const ASLEEP_W: u64 = 160
 const BACKDROP_W: u64 = 480
 
 /// One three-by-three average over the colours.
