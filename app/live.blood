@@ -205,7 +205,7 @@ fn start_and_show(live: view std.sync.Shared<std.sync.Mutex<Live>>, c: Config, p
     defer start.release()
     // Without a viewer the card would leave Linux and there would be nothing to see.
     if profile == .Some(.Gpu) { let _ = viewer_program()? } else { require("virt-viewer")? }
-    start_windows(c, profile)?
+    start_windows(c, profile, .Shown)?
     // The start may have lent the card.
     let owner = boot_profile(c.gpu)
     // Without it the boot is only unseen, and the viewer is opened again at the end.

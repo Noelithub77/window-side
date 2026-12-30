@@ -7,6 +7,13 @@ const LEAST: u64 = 4096
 const SPARE: u64 = 2048
 /// Only this much room is worth giving back, so the two sides do not trade the same memory back and forth.
 const PLENTY: u64 = 4608
+/// A start with no viewer runs PowerShell and the guest agent, not apps. 2 GiB boots, but pages hard
+/// while Defender and updates run. Opening the window later grows it like any other start.
+const HEADLESS: u64 = 3072
+
+/// Whether anyone will see Windows. A start only for commands begins smaller.
+@derive(Copy, Eq, Show)
+pub enum Watch { Shown, Headless }
 
 /// Memory Linux could hand out right now, in MiB.
 pub fn free_memory() -> Option<u64> needs { std.sys.Fs } {
@@ -29,8 +36,9 @@ fn kib_after(listing: str, name: str) -> Option<u64> {
 /// Too little room to start Windows without pushing Linux into swap.
 pub fn memory_is_short(free: u64) -> bool { free < LEAST + SPARE }
 
-fn share_at_start(free: u64, limit: u64) -> u64 {
-    std.num.min<u64>(limit, std.num.max<u64>(LEAST, free.saturating_sub(SPARE) / 256 * 256))
+fn share_at_start(free: u64, limit: u64, watch: Watch) -> u64 {
+    let fits = std.num.min<u64>(limit, std.num.max<u64>(LEAST, free.saturating_sub(SPARE) / 256 * 256))
+    if watch is .Headless { std.num.min<u64>(fits, HEADLESS) } else { fits }
 }
 
 /// The next share for a running Windows that has `now` and uses `used`, or `.None` to leave it.
@@ -53,14 +61,14 @@ pub fn memory_share(domain: str) -> Option<(u64, u64)> needs { std.sys.Process }
 }
 
 /// Sets the share the next start begins with.
-fn fit_before_start(c: Config) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    let share = share_at_start(free_memory() ?? c.vm.memory_mib + SPARE, c.vm.memory_mib)
+fn fit_before_start(c: Config, watch: Watch) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
+    let share = share_at_start(free_memory() ?? c.vm.memory_mib + SPARE, c.vm.memory_mib, watch)
     let _ = virsh(["setmem", c.vm.name.clone(), "${share}M", "--config"]) catch { e => fail e.because("Could not set the memory for Windows.") }
 }
 
 /// For a lent card. It pins all the memory Windows could ever get, so that becomes no more than what fits.
 fn pin_what_fits(c: Config) needs { std.sys.Fs, std.sys.Process } fails { Problem } {
-    let share = share_at_start(free_memory() ?? c.vm.memory_mib + SPARE, c.vm.memory_mib)
+    let share = share_at_start(free_memory() ?? c.vm.memory_mib + SPARE, c.vm.memory_mib, .Shown)
     let _ = virsh(["setmaxmem", c.vm.name.clone(), "${share}M", "--config"]) catch { e => fail e.because("Could not set the memory for Windows.") }
 }
 
@@ -73,10 +81,15 @@ pub fn balance_memory(domain: str, used: u64) needs { std.sys.Fs, std.sys.Proces
 }
 
 test "a start takes what fits and never less than Windows needs" {
-    assert share_at_start(20_000, 8192) == 8192
-    assert share_at_start(8440, 8192) == 6144
-    assert share_at_start(1000, 8192) == 4096
-    assert share_at_start(20_000, 3072) == 3072
+    assert share_at_start(20_000, 8192, .Shown) == 8192
+    assert share_at_start(8440, 8192, .Shown) == 6144
+    assert share_at_start(1000, 8192, .Shown) == 4096
+    assert share_at_start(20_000, 3072, .Shown) == 3072
+}
+
+test "a start nobody watches stays small even with memory to spare" {
+    assert share_at_start(20_000, 8192, .Headless) == 3072
+    assert share_at_start(20_000, 2048, .Headless) == 2048
 }
 
 test "Linux gets memory back only down to what Windows uses" {

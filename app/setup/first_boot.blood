@@ -45,7 +45,7 @@ pub fn start_first_boot(c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     let lock = first_boot_lock()?
     defer lock.release()
     if !c.needs_first_boot() { fail problem("First boot is already complete; use ws start") }
-    start_windows(c, boot_profile(c.gpu))?
+    start_windows(c, boot_profile(c.gpu), .Shown)?
     prime_storage(c.vm.name)?
     attach_drivers(c.vm.name)?
     open_console(c.vm.name)?
@@ -96,7 +96,7 @@ pub fn finish_first_boot(c: Config) -> FirstBootReport needs { std.sys.Env, std.
     if !applied.applied || !(applied.stage() is .Ready) { fail problem("Windows provisioning did not complete") }
     stop_windows(domain)?
     redefine(next, plan.domain_xml)?
-    start_windows(next, profile) catch { e => fail e.because("VirtIO start failed; SATA recovery files are in the window-side state directory") }
+    start_windows(next, profile, .Shown) catch { e => fail e.because("VirtIO start failed; SATA recovery files are in the window-side state directory") }
     wait_for_agent(domain, || false) catch { e => fail e.because("VirtIO boot is unverified; compatibility recovery files are in the window-side state directory") }
     next.windows.provisioned = true
     next.save()?
