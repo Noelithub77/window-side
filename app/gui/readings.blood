@@ -1,4 +1,4 @@
-/// Four readings of the running Windows, and the curve of the picked one.
+/// Four readings of the running Windows, the viewer's keys, and the curve of the picked reading.
 namespace ws.gui
 
 const KINDS: [Vital; 4] = [.Cpu, .Memory, .Gpu, .Network]
@@ -45,6 +45,38 @@ fn draw_readings(s: App, w: f32, mut v: ui.View<Msg>) {
             }
         }
     }
+}
+
+/// The viewer's keys, as `VIEWER_OPTIONS` sets them: the first cap, the second, and what they do.
+const KEYS: [(str, str, str); 4] = [("Ctrl", "Alt", "Free the mouse"), ("Insert", "", "Viewer menu"), ("Scroll Lock", "F", "Full screen"), ("Scroll Lock", "Q", "Close viewer")]
+
+/// Narrow cells put the words under the caps.
+fn keys_stack(w: f32) -> bool { w / 4.0 < 215.0 }
+
+fn keys_height(w: f32) -> f32 { if keys_stack(w) { 74.0 } else { 52.0 } }
+
+fn draw_keys(w: f32, h: f32, mut v: ui.View<Msg>) {
+    v.row("keys", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center }) { mut v =>
+        for it in KEYS {
+            let (first, second, does) = it
+            let cell = ui.Box { w: .Fixed(w / 4.0), h: .Hug, gap: 9.0, align: .Center, justify: .Center }
+            if keys_stack(w) { v.col(does, ui.Box { gap: 6.0, ..cell }) { mut v => key_hint(first, second, does, mut v) } }
+            else { v.row(does, cell) { mut v => key_hint(first, second, does, mut v) } }
+        }
+    }
+}
+
+fn key_hint(first: str, second: str, does: str, mut v: ui.View<Msg>) {
+    v.row("caps", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        key_cap(first, mut v)
+        if second != "" { key_cap(second, mut v) }
+    }
+    label(mut v, "does", does, 13.0, FACE_TEXT, white(0.86))
+}
+
+fn key_cap(name: str, mut v: ui.View<Msg>) {
+    let face = v.style(ui.Style { radius: 7.0, bg: .Some(tone(0x101018u32, 0.6)), border_w: 1.0, border: .Some(white(0.06)), pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+    v.row(name, ui.Box { style: face, w: .Hug, h: .Fixed(24.0), align: .Center }) { mut v => label(mut v, "t", name, 12.0, FACE_MEDIUM, white(0.95)) }
 }
 
 fn draw_curve(s: App, look: ws.Look, w: f32, h: f32, mut v: ui.View<Msg>) {

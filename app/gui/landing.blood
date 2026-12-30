@@ -41,7 +41,8 @@ fn draw_landing(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
     if s.forcing { v.key(.Escape, ui.Mods {}, .AskForce(false)) }
     let wave = std.num.max<f32>(84.0, h * 0.14)
     // The words give way first in a low window.
-    let above = std.num.max<f32>(20.0, std.num.min<f32>(h * 0.13, h - 236.0 - 98.0 - wave))
+    let keys = if s.steady() && s.status.looking_glass { keys_height(w * 0.82) } else { 0.0 }
+    let above = std.num.max<f32>(20.0, std.num.min<f32>(h * 0.13, h - 236.0 - 98.0 - keys - wave))
     v.stack("landing", ui.Box.fill()) { mut v =>
         if s.steady() { v.col("wave", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => draw_curve(s, look, w, wave, mut v) } }
         v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -56,7 +57,10 @@ fn draw_landing(s: App, w: f32, h: f32, mut v: ui.View<Msg>) {
             v.spacer("air", .Fill, .Fill)
             let enter = v.style(ui.Style { fade_enter: true })
             if s.steady() {
-                v.col("readings", ui.Box { style: enter, w: .Hug, h: .Fixed(78.0 + wave) }) { mut v => draw_readings(s, w * 0.82, mut v) }
+                v.col("readings", ui.Box { style: enter, w: .Hug, h: .Fixed(78.0 + keys + wave) }) { mut v =>
+                    draw_readings(s, w * 0.82, mut v)
+                    if keys > 0.0 { draw_keys(w * 0.82, keys, mut v) }
+                }
             } else {
                 v.col("gets", ui.Box { style: enter, w: .Hug, h: .Fixed(44.0 + wave), gap: 20.0, align: .Center }) { mut v =>
                     facts_row(s, look, mut v)
