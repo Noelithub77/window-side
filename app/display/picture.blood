@@ -47,33 +47,25 @@ pub fn Picture.blank(p: Picture) -> bool {
     most * 100 >= n * 96
 }
 
-/// The picture behind the landing: a little soft, and dimmed most where the words are.
-pub fn Picture.backdrop(p: Picture) -> Picture {
-    let out = p.smaller(std.num.max<u64>(1, p.w / BACKDROP_W))
-    out.soften()
-    let veil: [f32; 3] = [7.0, 9.0, 14.0]
-    for y in 0..out.h { for x in 0..out.w {
-        let dx = ((x.to_f32() + 0.5) / out.w.to_f32() - 0.5) / 0.9
-        let dy = ((y.to_f32() + 0.5) / out.h.to_f32() - 0.5) / 0.95
-        let far = std.f32.sqrt(dx * dx + dy * dy)
-        let dim = if far < 0.45 { 0.79 - far * 0.2 } else { 0.70 - (far - 0.45) * 0.455 }
-        for c in 0..3u64 {
-            let i = (y * out.w + x) * 4 + c
-            out.rgba[i] = (out.rgba[i].to_f32() * (1.0 - dim) + veil[c] * dim + 0.5).to_u8()
-        }
-    } }
+/// How Windows looks while it is off: most of its colour and half its light gone.
+pub fn Picture.asleep(p: Picture) -> Picture {
+    let out = Picture { w: p.w, h: p.h, rgba: Vec.with_capacity<u8>(p.rgba.len()) }
+    for i in 0..p.w * p.h {
+        let grey = (p.rgba[i * 4].to_u64() * 2 + p.rgba[i * 4 + 1].to_u64() * 7 + p.rgba[i * 4 + 2].to_u64()) / 10
+        for c in 0..3u64 { out.rgba.push(((p.rgba[i * 4 + c].to_u64() + grey * 3) / 8).to_u8()) }
+        out.rgba.push(255u8)
+    }
     out
 }
 
 fn last_session() -> str needs { std.sys.Env } { "${state_dir()}/last-session.rgba" }
 
-/// Keeps a small copy of the desktop for the next time Windows is off.
+/// Keeps a copy of the desktop for the next time Windows is off.
 pub fn Picture.remember(p: Picture) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let small = p.smaller(std.num.max<u64>(1, p.w / BACKDROP_W))
-    let data = std.bytes.Bytes.with_capacity(small.rgba.len() + 8)
-    data.push_u32_le(small.w.to_u32())
-    data.push_u32_le(small.h.to_u32())
-    data.push_bytes(small.rgba)
+    let data = std.bytes.Bytes.with_capacity(p.rgba.len() + 8)
+    data.push_u32_le(p.w.to_u32())
+    data.push_u32_le(p.h.to_u32())
+    data.push_bytes(p.rgba)
     std.sys.Fs.make_dir_all(state_dir())?
     // It shows someone's desktop, so only they may read it. A half-written one is refused by its size.
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(last_session()), .Truncate, 0o600)?
@@ -85,22 +77,6 @@ pub fn recall_picture() -> Option<Picture> needs { std.sys.Env, std.sys.Fs } {
     let data: Option<std.Vec<u8>> = try std.sys.Fs.read(last_session())
     let found = Picture.decode(data?)?
     if found.blank() { .None } else { .Some(move found) }
-}
-
-const BACKDROP_W: u64 = 480
-
-/// One three-by-three average over the colours.
-fn Picture.soften(mut p: Picture) {
-    let from = p.rgba.clone()
-    for y in 0..p.h { for x in 0..p.w { for c in 0..3u64 {
-        let sum: u64 = 0
-        for dy in 0..3u64 { for dx in 0..3u64 {
-            let sy = std.num.min<u64>((y + dy).saturating_sub(1), p.h - 1)
-            let sx = std.num.min<u64>((x + dx).saturating_sub(1), p.w - 1)
-            sum += from[(sy * p.w + sx) * 4 + c].to_u64()
-        } }
-        p.rgba[(y * p.w + x) * 4 + c] = (sum / 9).to_u8()
-    } } }
 }
 
 test "a sign-out screen is blank, a desktop is not" {

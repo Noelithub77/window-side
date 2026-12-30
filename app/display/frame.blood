@@ -41,7 +41,7 @@ const FRAME_QUEUE: u32 = 2
 /// Where one frame's pixels are, and how they are laid out.
 struct Frame { w: u64, h: u64, pitch: u64, at: u64, size: u64, red: u64, blue: u64, wide: bool }
 
-/// Reads the frame Windows drew last. It may be half replaced while it is read, which a picture this soft hides.
+/// Reads the frame Windows drew last. It may be half replaced while it is read; the next one, seconds later, is whole.
 fn newest_frame() -> Option<Picture> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(SHARED_MEMORY, .Read)?
     defer let_go(move fd)

@@ -5,13 +5,14 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 ## Decisions
 
 - **Window:** pure Blood `ui`, no web engine. [chosen]
-- **Look:** see-through glass over the compositor's blur, light type, no panels or boxes. [chosen]
-- **Main screen, one landing for every state:** the picture of Windows, dimmed, fills the window. On it, centred: how Windows is in one large word with a small line under it, then what can be done. Running adds four readings, the viewer's keys under them, and the curve of the picked reading; every other state shows memory, threads and storage, and Stopped also the graphics card switch. It replaced "Melt". [chosen]
+- **Look:** see-through glass over the compositor's blur, light type. [chosen]
+- **Main screen, Windows fills it:** the picture of Windows fills the window, clear while it runs and faded while it is off. One bar at the bottom holds how Windows is, then readings (running) or what it gets (otherwise), then what can be done. Pressing a reading shows its graph above the bar. In a narrow window the bar has two rows; a long message gets a row of its own. It replaced the dimmed picture with one large centred word. [chosen]
+- **Viewer keys:** behind a keyboard button beside settings, while Looking Glass shows Windows. The first time Windows opens, a notification says that Ctrl + Alt frees the mouse. [chosen]
 - **Stopping, in place:** Open, Shut down and Force stop sit on the page. Force stop asks there, with Force stop and Continue; Escape continues. It is offered during a start and a shutdown too. It replaced the full pause and its large words. [chosen]
 - **Left out of the main screen:** upload speed and the number of Windows processes, which the Rust app showed. [chosen]
 - **Settings, welcome, setup, first boot:** keep the original look: icon tiles, pastel colours, cards. Only the main screen is a new design. [chosen]
 - **Graphics card owner:** a Linux/Windows switch on the landing only, not in settings. It asks once more before restarting. [chosen]
-- **Lending the card:** in a normal boot Windows can borrow the whole card while it runs (`gpu.lend`, off by default). A monitor on the card or a program using it always wins, and Windows then uses the virtual display. The switch is in settings; the main screen says under the status why the card stays with Linux. [chosen]
+- **Lending the card:** in a normal boot Windows can borrow the whole card while it runs (`gpu.lend`, off by default). A monitor on the card or a program using it always wins, and Windows then uses the virtual display. The switch is in settings; the bar on the main screen says why the card stays with Linux. [chosen]
 
 ## Layout
 

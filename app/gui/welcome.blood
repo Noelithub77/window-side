@@ -177,16 +177,9 @@ fn agent_button(s: App, look: ws.Look, mut v: ui.View<Msg>) {
 
 /// The agents found here, above the button that opens this.
 fn agent_menu(s: App, w: f32, h: f32, bottom: f32, mut v: ui.View<Msg>) {
-    let above = v.style(ui.Style { overlay: true, blocks_input: true })
-    v.stack("agents", ui.Box { style: above, w: .Fixed(w), h: .Fixed(h) }) { mut v =>
-        v.key(.Escape, ui.Mods {}, .Open(.None))
-        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-        v.rect("away", ui.Box { style: clear, w: .Fill, h: .Fill })
-        v.on_click(.Open(.None))
-        v.decorative()
+    popup(mut v, "agents", w, h, .Open(.None)) { mut v =>
         v.col("place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom } }) { mut v =>
-            let face = v.style(ui.Style { radius: 18.0, bg: .Some(tone(0x1b1b24u32, 1.0)), border_w: 1.0, border: .Some(white(0.03)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.4 })
-            v.col("menu", ui.Box { style: face, w: .Fixed(192.0), h: .Hug, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
+            v.col("menu", ui.Box { style: menu_face(mut v, 18.0), w: .Fixed(192.0), h: .Hug, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
                 for a in s.desk.agents { menu_item(a.name(), .Bot, .AskAgent(a), mut v) }
                 v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(white(0.02)) }), w: .Fill, h: .Fixed(1.0) })
                 menu_item("Copy prompt", .Copy, .CopyPrompt, mut v)

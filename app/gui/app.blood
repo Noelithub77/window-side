@@ -8,7 +8,7 @@ pub enum Page { Overview, Settings }
 pub enum Vital { Cpu, Memory, Gpu, Network }
 
 @derive(Copy, Eq, Show)
-pub enum Sheet { None, Agents, Restart(ws.BootProfile) }
+pub enum Sheet { None, Agents, Keys, Restart(ws.BootProfile) }
 
 @derive(Copy, Eq, Show)
 pub enum Ending { No, Soft, Hard }
@@ -38,7 +38,8 @@ pub struct App {
     status: ws.Status
     samples: Vec<ws.Sample>
     page: Page = .Overview
-    vital: Vital = .Cpu
+    /// The reading whose graph is up.
+    vital: Option<Vital> = .None
     sheet: Sheet = .None
     desk: ws.Desk = ws.Desk {}
     wizard: Wizard = Wizard {}
@@ -219,7 +220,7 @@ fn App.say(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
 pub fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Go(page) => { s.page = page; s.sheet = .None; s.asking = .None; s.secret = "" }
-        .Pick(vital) => s.vital = vital
+        .Pick(vital) => s.vital = if s.vital == .Some(vital) { .None } else { .Some(vital) }
         .Open(sheet) => {
             s.sheet = if s.sheet == sheet { .None } else { sheet }
         }

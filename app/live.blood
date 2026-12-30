@@ -35,7 +35,7 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
     // The keyring may ask for its own password, so it is asked once here and after each change, never in the loop.
     let desk = read_desk()
     let saved = saved_for_config()
-    let old: Option<Picture> = if recall_picture() is .Some(p) { .Some(p.backdrop()) } else { .None }
+    let old: Option<Picture> = if recall_picture() is .Some(p) { .Some(p.asleep()) } else { .None }
     live.with_mutex { mut l => l.desk = desk.clone(); l.saved = saved; l.shot = move old; l.seen += 1 }
     let newest: Option<Picture> = .None
     let turn: u64 = 0
@@ -58,7 +58,7 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
         // Every sixth second is often enough for a picture nobody works in.
         if watched && (turn % 3 == 0 || turn % 5 == 0) && status.vm is .Some(vm) && status.state is .Running {
             if windows_picture(vm.name, status.looking_glass) is .Some(p) {
-                let shot = p.backdrop()
+                let shot = p.clone()
                 newest = .Some(move p)
                 live.with_mutex { mut l => l.shot = .Some(move shot) }
             }
@@ -68,7 +68,12 @@ pub fn watch(live: view std.sync.Shared<std.sync.Mutex<Live>>, stop: std.tasks.C
         if given_up && !stopping && status.state is .Running && status.vm is .Some(vm) { stopping = asked_to_stop(vm.name) }
         if !given_up { stopping = false }
         turn += 1
-        if !status.live() && newest is .Some(p) { keep(p); newest = .None }
+        if !status.live() && newest is .Some(p) {
+            keep(p)
+            let faded = p.asleep()
+            newest = .None
+            live.with_mutex { mut l => l.shot = .Some(move faded) }
+        }
         let free = free_memory()
         live.with_mutex { mut l => l.free = free; l.accept(status, reading, sampled) }
         if stop.wait_timeout(2_000_000_000) {
@@ -162,7 +167,7 @@ pub fn perform(move action: Action) needs { std.sys.Env, std.sys.Fs, std.sys.Pro
     let .Some(c) = Config.find()? else { fail problem("Windows is not configured") }
     let profile = boot_profile(c.gpu)
     match move action {
-        .Open => show_windows(c, profile)?
+        .Open => { show_windows(c, profile)?; tell_mouse_key() }
         .Stop => stop_windows(c.vm.name)?
         .ForceStop => force_everything(c)?
         .Resolution(w, h) => { let _ = set_resolution(c.vm.name, w, h)? }
@@ -184,7 +189,16 @@ pub fn launch(live: view std.sync.Shared<std.sync.Mutex<Live>>) needs { std.sys.
     let done = try start_and_show(live, c, boot_profile(c.gpu))
     if given_up(live) { stop_windows(c.vm.name)?; return }
     if done is .Err(e) { fail e }
-    notify(.Normal, "Windows is running. Closing the viewer will not stop it.")
+    tell_mouse_key()
+}
+
+/// The first time Windows opens, says how to get the mouse back out of it.
+fn tell_mouse_key() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let told = "${state_dir()}/mouse-key-told"
+    if std.sys.Fs.exists(told) ?? true { return }
+    // Without the note it would be said every time, so then it is not said at all.
+    std.sys.Fs.write_atomic(told, std.bytes.of_str("")) catch { std.sys.IoError { .. } => return }
+    notify(.Normal, "Ctrl + Alt frees the mouse.")
 }
 
 fn given_up(live: view std.sync.Shared<std.sync.Mutex<Live>>) -> bool { live.with_mutex { mut l => l.given_up } }

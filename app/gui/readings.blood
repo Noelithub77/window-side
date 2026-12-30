@@ -1,4 +1,4 @@
-/// Four readings of the running Windows, the viewer's keys, and the curve of the picked reading.
+/// Four readings of the running Windows, the graph of the picked one, and the viewer's keys.
 namespace ws.gui
 
 const KINDS: [Vital; 4] = [.Cpu, .Memory, .Gpu, .Network]
@@ -21,25 +21,53 @@ fn percent(value: Option<f32>) -> (str, str) {
     match value { .Some(x) => ("${(x + 0.5).to_u64()}", "%"), .None => ("–", "") }
 }
 
-fn draw_readings(s: App, w: f32, mut v: ui.View<Msg>) {
-    let cell = w / 4.0
-    v.row("readings", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
-        for i in 0..4u64 {
-            let kind = KINDS[i]
+/// A name over its number and small unit.
+fn figure(name: str, value: str, unit: str, size: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    label(mut v, "name", name, 15.0, FACE_TEXT, ink)
+    v.row("value", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
+        label(mut v, "n", value, size, FACE_MEDIUM, white(0.97))
+        if unit != "" { label(mut v, "u", unit, 15.0, FACE_TEXT, quiet()) }
+    }
+}
+
+/// Pressing one shows its graph above the bar; pressing it again puts the graph away.
+fn draw_readings(s: App, look: ws.Look, mut v: ui.View<Msg>) {
+    v.row("readings", ui.Box { style: v.style(ui.Style { fade_enter: true }), w: .Hug, h: .Hug }) { mut v =>
+        for kind in KINDS {
             let (value, unit) = reading(kind, s.latest())
             let name = vital_name(kind)
-            v.stack(name, ui.Box { w: .Fixed(cell), h: .Fixed(78.0) }) { mut v =>
-                let on = v.spring("on", if s.vital == kind { 1.0 } else { 0.0 }, motion.SETTLE)
-                let hit = hit_face(mut v, 14.0, 0.0)
+            let picked = s.vital == .Some(kind)
+            // Wide enough for "1023 KB/s".
+            v.stack(name, ui.Box { w: .Fixed(if kind is .Network { 142.0 } else { 108.0 }), h: .Fixed(66.0) }) { mut v =>
+                let on = v.spring("on", if picked || s.vital is .None { 1.0 } else { 0.0 }, motion.SETTLE)
+                let hit = hit_face(mut v, 16.0, 0.012)
                 v.button_box("hit", name, .Fill, .Fill, hit, .Pick(kind))
-                v.describe(if s.vital == kind { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
                 let shade = v.style(ui.Style { opacity: 0.56 + 0.44 * on, hover_opacity: .Some(0.8 + 0.2 * on), inherit_hover: true })
-                v.col("face", ui.Box { style: shade, w: .Fill, h: .Fill, gap: 7.0, align: .Center }) { mut v =>
+                v.col("face", ui.Box { style: shade, w: .Fill, h: .Fill, gap: 4.0, justify: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                     v.decorative()
-                    label(mut v, "name", name, 14.0, FACE_TEXT, white(0.96))
-                    v.row("value", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
-                        label(mut v, "n", value, 30.0, FACE_MEDIUM, white(0.97))
-                        label(mut v, "u", unit, 16.0, FACE_TEXT, white(0.9))
+                    figure(name, value, unit, 26.0, if picked { tone(look.mint, 1.0) } else { quiet() }, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// The viewer's keys, as `VIEWER_OPTIONS` sets them: what each does, the first cap and the second.
+const KEYS: [(str, str, str); 4] = [("Free the mouse", "Ctrl", "Alt"), ("Full screen", "Scroll Lock", "F"), ("Viewer menu", "Insert", ""), ("Close viewer", "Scroll Lock", "Q")]
+
+/// The keys, under the button that opens them.
+fn keys_card(w: f32, h: f32, mut v: ui.View<Msg>) {
+    popup(mut v, "keys-card", w, h, .Open(.None)) { mut v =>
+        v.col("place", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 78.0, right: EDGE, bottom: 0.0 } }) { mut v =>
+            v.col("card", ui.Box { style: menu_face(mut v, 24.0), w: .Fixed(290.0), h: .Hug, pad: ui.Insets.xy(18.0, 8.0) }) { mut v =>
+                for it in KEYS {
+                    let (does, first, second) = it
+                    v.row(does, ui.Box { w: .Fill, h: .Fixed(44.0), gap: 5.0, align: .Center }) { mut v =>
+                        label(mut v, "does", does, 14.0, FACE_TEXT, white(0.92))
+                        v.spacer("gap", .Fill, .Fixed(1.0))
+                        key_cap(first, mut v)
+                        if second != "" { key_cap(second, mut v) }
                     }
                 }
             }
@@ -47,47 +75,20 @@ fn draw_readings(s: App, w: f32, mut v: ui.View<Msg>) {
     }
 }
 
-/// The viewer's keys, as `VIEWER_OPTIONS` sets them: the first cap, the second, and what they do.
-const KEYS: [(str, str, str); 4] = [("Ctrl", "Alt", "Free the mouse"), ("Insert", "", "Viewer menu"), ("Scroll Lock", "F", "Full screen"), ("Scroll Lock", "Q", "Close viewer")]
-
-/// Narrow cells put the words under the caps.
-fn keys_stack(w: f32) -> bool { w / 4.0 < 215.0 }
-
-fn keys_height(w: f32) -> f32 { if keys_stack(w) { 74.0 } else { 52.0 } }
-
-fn draw_keys(w: f32, h: f32, mut v: ui.View<Msg>) {
-    v.row("keys", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center }) { mut v =>
-        for it in KEYS {
-            let (first, second, does) = it
-            let cell = ui.Box { w: .Fixed(w / 4.0), h: .Hug, gap: 9.0, align: .Center, justify: .Center }
-            if keys_stack(w) { v.col(does, ui.Box { gap: 6.0, ..cell }) { mut v => key_hint(first, second, does, mut v) } }
-            else { v.row(does, cell) { mut v => key_hint(first, second, does, mut v) } }
-        }
-    }
-}
-
-fn key_hint(first: str, second: str, does: str, mut v: ui.View<Msg>) {
-    v.row("caps", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-        key_cap(first, mut v)
-        if second != "" { key_cap(second, mut v) }
-    }
-    label(mut v, "does", does, 13.0, FACE_TEXT, white(0.86))
-}
-
 fn key_cap(name: str, mut v: ui.View<Msg>) {
-    let face = v.style(ui.Style { radius: 7.0, bg: .Some(tone(0x101018u32, 0.6)), border_w: 1.0, border: .Some(white(0.06)), pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 } })
-    v.row(name, ui.Box { style: face, w: .Hug, h: .Fixed(24.0), align: .Center }) { mut v => label(mut v, "t", name, 12.0, FACE_MEDIUM, white(0.95)) }
+    let face = v.style(ui.Style { radius: 8.0, bg: .Some(white(0.02)), border_w: 1.0, border: .Some(white(0.045)), pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(name, ui.Box { style: face, w: .Hug, h: .Fixed(26.0), align: .Center }) { mut v => label(mut v, "t", name, 12.5, FACE_MEDIUM, white(0.95)) }
 }
 
-fn draw_curve(s: App, look: ws.Look, w: f32, h: f32, mut v: ui.View<Msg>) {
+fn draw_curve(s: App, kind: Vital, look: ws.Look, w: f32, h: f32, mut v: ui.View<Msg>) {
     let points: [f32; 48] = [0.0; 48]
     let n = std.num.min<u64>(s.samples.len(), POINTS)
-    let top: f32 = if s.vital is .Network { 1024.0 } else { 10.0 }
+    let top: f32 = if kind is .Network { 1024.0 } else { 10.0 }
     for i in 0..n {
-        points[i] = vital_value(s.vital, s.samples[i]) ?? 0.0
+        points[i] = vital_value(kind, s.samples[i]) ?? 0.0
         top = std.num.max<f32>(top, points[i] * 1.2)
     }
-    v.stack("curve", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+    v.stack("curve", ui.Box { style: v.style(ui.Style { fade_enter: true }), w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         v.decorative()
         // A canvas holds 128 triangles, so the wash is drawn in halves.
         let half = n / 2

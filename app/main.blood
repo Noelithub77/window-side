@@ -113,7 +113,7 @@ priv fn window(move state: ws.gui.App, live: view std.sync.Shared<std.sync.Mutex
     r.set_quit_policy(.Explicit)
     r.set_fonts(fonts(font_folder()))
     let seen: u64 = 0
-    if std.sys.Env.var("WS_PICTURE") is .Some(path) && load_picture(path) is .Some(p) { state.shot = .Some(p.backdrop()); state.fresh = true }
+    if std.sys.Env.var("WS_PICTURE") is .Some(path) && load_picture(path) is .Some(p) { state.shot = .Some(if state.status.live() { move p } else { p.asleep() }); state.fresh = true }
     if bus is .Some(fd) { state.bus = fd.borrow().raw_fd() }
     while r.next(mut state, shell, draw, ws.gui.update) {
         if r.open_error_count() > 0 {

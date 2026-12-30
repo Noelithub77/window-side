@@ -48,3 +48,21 @@ fn press<M>(mut v: ui.View<M>, key: str, name: str, box: ui.Box, face: ui.Style,
         }
     }
 }
+
+/// A layer over the whole window for a small menu or card; Escape or a click beside it sends `away`.
+@inline
+fn popup<M: std.Clone>(mut v: ui.View<M>, key: str, w: f32, h: f32, away: M, body: |mut ui.View<M>| -> ()) {
+    let above = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack(key, ui.Box { style: above, w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, away.clone())
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("away", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(away.clone())
+        v.decorative()
+        body(mut v)
+    }
+}
+
+fn menu_face<M>(mut v: ui.View<M>, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { radius, bg: .Some(tone(0x1b1b24u32, 1.0)), border_w: 1.0, border: .Some(white(0.03)), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.4 })
+}
