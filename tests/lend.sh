@@ -21,6 +21,8 @@ cat > "$work/xml" <<'XML'
   </devices>
 </domain>
 XML
+# Enough to lend the card, however full this computer is.
+printf 'MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n' > "$work/meminfo"
 stand_in() { printf '#!/usr/bin/bash\n%s\n' "$2" > "$work/bin/$1"; chmod +x "$work/bin/$1"; }
 for name in omarchy notify-send udisksctl sudo; do stand_in "$name" 'exit 0'; done
 stand_in env 'echo "$*" >> /world/env'
@@ -63,7 +65,7 @@ lend_case() {
   echo '{"vm":{"name":"fixture","memory_mib":4096,"vcpus":4},"disk":{"id":"fixture-disk","windows_partition_uuid":"fixture-uuid"},"gpu":{"address":"0000:01:00.0","ids":["10de:28a0"],"lend":true},"windows":{"user":"tester","refresh_hz":"60"}}' > "$w/home/.config/window-side/config.json"
   touch "$w/file"
   bwrap --unshare-all --as-pid-1 --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
-    --proc /proc --bind "$w/driver" /proc/driver --dev /dev --bind "$w/file" /dev/kvm --bind "$w/file" /dev/fixture --bind "$w/file" /dev/disk/by-id/fixture-disk \
+    --proc /proc --ro-bind "$work/meminfo" /proc/meminfo --bind "$w/driver" /proc/driver --dev /dev --bind "$w/file" /dev/kvm --bind "$w/file" /dev/fixture --bind "$w/file" /dev/disk/by-id/fixture-disk \
     --bind "$w/file" /dev/nvidia0 --bind "$w/file" /dev/nvidiactl --bind "$w/file" /dev/nvidia-uvm --bind "$w/file" /dev/dri/card0 --bind "$w/file" /dev/dri/renderD129 \
     --bind "$w/sys" /sys --tmpfs /run --tmpfs /tmp --bind "$w/home" /home --bind "$w/world" /world --ro-bind "$work/bin" /fake --ro-bind "$work/hook" /hook --ro-bind "$work/xml" /xml \
     --ro-bind "$work/hook" /etc/libvirt/hooks/qemu.d/window-side-graphics --ro-bind "$binary" /ws --clearenv --setenv PATH /fake:/usr/bin --setenv HOME /home --setenv XDG_RUNTIME_DIR /run --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/none \
