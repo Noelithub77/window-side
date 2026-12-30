@@ -39,7 +39,7 @@ window-side is one Blood binary. It replaced a Rust, Tauri and React app in Dece
 
 ## How it runs
 
-- `app/vm/memory.blood` decides how much memory Windows gets: at the start what fits (4 GB up to the setting, leaving Linux 2 GB; a headless `ws start` takes 3 GB at most), then less when Linux has under 2 GB left and more when it has plenty. It only moves on a fresh reading, so never below what Windows uses. With the graphics card passed through it cannot move.
+- `app/vm/memory.blood` decides how much memory Windows gets: at the start what fits (4 GB up to the setting, leaving Linux 2 GB; a headless `ws start` takes 4 GB at most), then less when Linux has under 2 GB left and more when it has plenty. It only moves on a fresh reading, so never below what Windows uses. With the graphics card passed through it cannot move.
 - `app/vm/lend.blood` lends the card. `ws` looks first and names what is in the way; the root hook `window-side-graphics` looks again right before libvirt takes the card, because an NVIDIA driver in use would wait forever and only root sees every program. It also pauses NVIDIA's own services. libvirt gives the card back on every kind of stop. Any refusal or failure ends in a normal start; only a card that hangs for 90 seconds stops it.
 - While it is lent, `boot_profile` says GPU, so memory, readings and the viewer behave as in the GPU boot entry. All memory is pinned, so the start limits Windows to what fits.
 - Listing graphics cards already opens the NVIDIA one, so with lending on the app hides that driver from itself. Hyprland must not hold the card either, which turns off sockets wired to it for that login.

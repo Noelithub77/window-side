@@ -26,7 +26,7 @@ ws start         # headless; waits for the guest agent, then signs in
 ws stop          # clean Windows shutdown
 ```
 
-- `ws start` begins with 3 GiB, enough for PowerShell and file work. Opening the
+- `ws start` begins with 4 GiB, enough for PowerShell and file work. Opening the
   app afterwards grows Windows toward its configured memory when Linux has room.
 - Ask before `ws start` if the user did not ask for Windows to run.
 - Ask before `ws stop`. Never run `ws force-stop` or `ws reboot` without an

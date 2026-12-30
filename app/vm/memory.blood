@@ -7,9 +7,10 @@ const LEAST: u64 = 4096
 const SPARE: u64 = 2048
 /// Only this much room is worth giving back, so the two sides do not trade the same memory back and forth.
 const PLENTY: u64 = 4608
-/// A start with no viewer runs PowerShell and the guest agent, not apps. 2 GiB boots, but pages hard
-/// while Defender and updates run. Opening the window later grows it like any other start.
-const HEADLESS: u64 = 3072
+/// A start with no viewer runs PowerShell and the guest agent, not apps, so it takes only the least.
+/// At 3 GiB a disk scan paged hard and Windows stopped with MEMORY_MANAGEMENT 0x3F (2026-12-30).
+/// Opening the window later grows it like any other start.
+const HEADLESS: u64 = LEAST
 
 /// Whether anyone will see Windows. A start only for commands begins smaller.
 @derive(Copy, Eq, Show)
@@ -88,7 +89,7 @@ test "a start takes what fits and never less than Windows needs" {
 }
 
 test "a start nobody watches stays small even with memory to spare" {
-    assert share_at_start(20_000, 8192, .Headless) == 3072
+    assert share_at_start(20_000, 8192, .Headless) == 4096
     assert share_at_start(20_000, 2048, .Headless) == 2048
 }
 
