@@ -102,11 +102,23 @@ fn unmount_windows_disk(c: Config) needs { std.sys.Fs, std.sys.Process } fails {
     if left.len() > 0 { fail Problem { text: "The Windows disk is still mounted at ${left[0].1}." } }
 }
 
-/// Each mounted device on `disk` and where it is mounted.
+/// The devices in "name fstype" lines that Windows could write to. It cannot read Linux filesystems,
+/// so a Linux partition beside it stays mounted.
+fn shared_with_windows(listing: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in listing.split("\n") {
+        let parts = line.trim().split(" ")
+        if parts[0] == "" { continue }
+        if parts.len() > 1 && (parts[1] == "btrfs" || parts[1] == "ext4" || parts[1] == "xfs") { continue }
+        out.push(parts[0].clone())
+    }
+    out
+}
+
+/// Each mounted device on `disk` that Windows could write to, and where it is mounted.
 fn mounted(disk: str) -> Vec<(str, str)> needs { std.sys.Process } fails { Problem } {
     let out: Vec<(str, str)> = []
-    for device in text("lsblk", ["-nrpo", "NAME", disk.clone()])?.split("\n") {
-        if device.trim() == "" { continue }
+    for device in shared_with_windows(text("lsblk", ["-nrpo", "NAME,FSTYPE", disk.clone()])?) {
         let found = output("findmnt", ["-rn", "-S", device.clone(), "-o", "TARGET"])?
         let target = found.stdout.split("\n")[0].clone()
         if target != "" { out.push((device.clone(), target)) }
@@ -243,4 +255,9 @@ test "the disk identity check ignores case but never accepts an empty identity" 
     assert has_uuid("\n01DB-aa\n", "01db-AA")
     assert !has_uuid("\n01DB-aa\n", "")
     assert !has_uuid("01DB-aab", "01DB-aa")
+}
+
+test "a Linux partition beside Windows stays mounted, anything unknown does not" {
+    let listing = "/dev/sda \n/dev/sda1 vfat\n/dev/sda3 ntfs\n/dev/sda5 btrfs\n/dev/sda6 \n"
+    assert shared_with_windows(listing) == ["/dev/sda", "/dev/sda1", "/dev/sda3", "/dev/sda6"]
 }
